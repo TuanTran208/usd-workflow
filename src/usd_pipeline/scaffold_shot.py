@@ -17,6 +17,15 @@ def scaffold_shot(base_dir: str, shot_name: str, asset_name: str) -> None:
     for layer in layers:
         layer_path = os.path.join(base_dir, layer)
         stage = Usd.Stage.CreateNew(layer_path)
+        
+        if layer == "layout.usda":
+            UsdGeom.Xform.Define(stage, "/Shot")
+            UsdGeom.Xform.Define(stage, "/Shot/Characters")
+            
+            asset_prim = stage.DefinePrim(f"/Shot/Characters/{asset_name}")
+            rel_asset_path = f"./assets/character/{asset_name}.usda"
+            asset_prim.GetReferences().AddReference(rel_asset_path)
+            
         stage.GetRootLayer().Save()
 
     # Create master shot layer

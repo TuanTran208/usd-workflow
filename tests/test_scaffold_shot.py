@@ -29,3 +29,15 @@ def test_scaffold_shot_creates_structure():
         assert "lighting.usda" in sublayers[0]
         assert "animation.usda" in sublayers[1]
         assert "layout.usda" in sublayers[2]
+
+def test_layout_references_asset():
+    with tempfile.TemporaryDirectory() as temp_dir:
+        scaffold_shot(temp_dir, "shot01", "hero_01")
+        
+        layout_path = os.path.join(temp_dir, "layout.usda")
+        layout_stage = Usd.Stage.Open(layout_path)
+        
+        # Check if dummy asset is referenced at /Shot/Characters/hero_01
+        prim = layout_stage.GetPrimAtPath("/Shot/Characters/hero_01")
+        assert prim.IsValid()
+        assert prim.HasAuthoredReferences()
