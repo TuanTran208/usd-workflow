@@ -4,46 +4,85 @@ try:
 except ImportError:
     pass # Fallback for testing environments
 
-def export_asset(namespace: str, target_layer_path: str):
+def get_asset_type(namespace: str, nodes: list) -> str:
+    """
+    Classify the asset based on reference path or parent group name.
+    """
+    # 1. Try to check the reference file path for clues
+    try:
+        ref_node = cmds.referenceQuery(f"{namespace}:*", referenceNode=True)
+        if ref_node:
+            file_path = cmds.referenceQuery(ref_node, filename=True).lower()
+            if "/characters/" in file_path:
+                return "Character"
+            elif "/environments/" in file_path or "/env/" in file_path:
+                return "Environment"
+            elif "/props/" in file_path:
+                return "Prop"
+    except Exception:
+        pass # Not referenced or error querying
+
+    # 2. Fallback to checking if it's a child of a specific group
+    for node in nodes:
+        parents = cmds.listRelatives(node, allParents=True) or []
+        for p in parents:
+            p_upper = p.upper()
+            if "CHR" in p_upper:
+                return "Character"
+            elif "ENV" in p_upper:
+                return "Environment"
+            elif "PRP" in p_upper:
+                return "Prop"
+
+    return "Prop" # Default fallback
+
+def get_export_flags_for_type(asset_type: str, pipeline_step: str) -> dict:
+    """
+    Returns specific mayaUsdExport kwargs based on asset type and pipeline step.
+    """
+    flags = {
+        "selection": 1,
+        "append": 1,
+        "filterTypes": ["nurbsCurve"] 
+    }
+    
+    if asset_type == "Character":
+        flags["exportSkels"] = "auto"
+        flags["exportSkin"] = "auto"
+        flags["exportBlendShapes"] = 1
+    elif asset_type == "Prop":
+        flags["exportSkels"] = "auto"
+        flags["exportSkin"] = "auto"
+    elif asset_type == "Environment":
+        flags["exportInstances"] = 1
+        flags["exportSkels"] = "none"
+        
+    return flags
+
+def export_asset(namespace: str, target_layer_path: str, pipeline_step: str = "layout"):
     """
     Exports a namespaced asset from Maya into a specific USD layer.
     """
     if not cmds.pluginInfo("mayaUsdPlugin", query=True, loaded=True):
         cmds.loadPlugin("mayaUsdPlugin")
         
-    # Remove trailing colon if user provided one
     ns = namespace.rstrip(":")
     
-    # Find all root nodes belonging to this namespace
     nodes = cmds.ls(f"{ns}:*", assemblies=True)
     if not nodes:
         cmds.warning(f"No objects found for namespace '{ns}'")
         return
         
-    # Select nodes for export
     cmds.select(nodes, replace=True)
     
-    # Establish the Sdf path where this asset lives in the pipeline
-    # E.g., /Shot/Characters/hero_01
-    root_prim_path = f"/Shot/Characters/{ns}"
+    asset_type = get_asset_type(ns, nodes)
+    root_prim_path = f"/Shot/{asset_type}s/{ns}"
     
-    # mayaUsdExport command arguments
-    # - append allows us to write over an existing file (like the generated anim.usda)
-    # - exportRoots dictates which Maya nodes go to which Sdf paths
-    export_args = [
-        f"file={target_layer_path}",
-        "append=1",
-        "selection=1",
-        f"exportRoots={','.join(nodes)}",
-        f"usdModelRootOverridePath={root_prim_path}"
-    ]
+    kwargs = get_export_flags_for_type(asset_type, pipeline_step)
+    kwargs["file"] = target_layer_path
+    kwargs["exportRoots"] = ",".join(nodes)
+    kwargs["usdModelRootOverridePath"] = root_prim_path
     
     # Execute export
-    # converting args list to kwargs dict for cmds.mayaUsdExport
-    kwargs = {}
-    for arg in export_args:
-        key, val = arg.split('=', 1)
-        kwargs[key] = int(val) if val.isdigit() else val
-        
     cmds.mayaUsdExport(**kwargs)
-    print(f"Exported {ns} to {target_layer_path} at {root_prim_path}")
+    print(f"Exported {asset_type} '{ns}' to {target_layer_path} at {root_prim_path}")
