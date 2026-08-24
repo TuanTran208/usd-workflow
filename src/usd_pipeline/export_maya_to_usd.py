@@ -83,6 +83,15 @@ def export_asset(namespace: str, target_layer_path: str, pipeline_step: str = "l
     kwargs["exportRoots"] = ",".join(nodes)
     kwargs["usdModelRootOverridePath"] = root_prim_path
     
+    # NEW LOGIC: Add frame range if exporting animation
+    if pipeline_step == "animation":
+        # Get the current playback range in Maya
+        start_frame = cmds.playbackOptions(query=True, minTime=True)
+        end_frame = cmds.playbackOptions(query=True, maxTime=True)
+        kwargs["startTime"] = start_frame
+        kwargs["endTime"] = end_frame
+        print(f"Baking animation from frame {start_frame} to {end_frame}")
+    
     # Execute export
     cmds.mayaUsdExport(**kwargs)
     print(f"Exported {asset_type} '{ns}' to {target_layer_path} at {root_prim_path}")
