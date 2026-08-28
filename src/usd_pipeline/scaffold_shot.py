@@ -41,3 +41,43 @@ def scaffold_shot(base_dir: str, shot_name: str, asset_name: str) -> None:
     root_layer.subLayerPaths.append("layout.usda")
     
     root_layer.Save()
+
+
+def create_shot_structure(base_path, shot_name):
+    # 1. Define file paths
+    root_path = f"{base_path}/{shot_name}_root.usda"
+    light_path = f"{base_path}/{shot_name}_lighting.usda"
+    anim_path = f"{base_path}/{shot_name}_animation.usda"
+    layout_path = f"{base_path}/{shot_name}_layout.usda"
+
+    # 2. Create the raw layer files
+    Sdf.Layer.CreateNew(light_path)
+    Sdf.Layer.CreateNew(anim_path)
+    layout_layer = Sdf.Layer.CreateNew(layout_path)
+
+    # 3. Create the Master Stage and inject the SubLayers
+    stage = Usd.Stage.CreateNew(root_path)
+    root_layer = stage.GetRootLayer()
+
+    # Insert order matters: Index 0 is the top (Lighting), down to Layout at the bottom
+    root_layer.subLayerPaths.insert(0, light_path)
+    root_layer.subLayerPaths.insert(1, anim_path)
+    root_layer.subLayerPaths.insert(2, layout_path)
+
+    # 4. Set the Edit Target to Layout to load our assets
+    stage.SetEditTarget(layout_layer)
+
+    # 5. Build the Stage Hierarchy and add a Payload
+    UsdGeom.Xform.Define(stage, "/Shot")
+    char_prim = UsdGeom.Xform.Define(stage, "/Shot/Characters/Hero")
+
+    # Add a Payload to the character prim (pointing to a hypothetical asset)
+    # Payloads keep the scene lightweight until explicitly loaded
+    char_prim.GetPrim().GetPayloads().AddPayload("/path/to/assets/hero_base.usda")
+
+    # Save all layers to disk
+    stage.Save()
+    print(f"Successfully generated USD structure for {shot_name}")
+
+# Example usage:
+create_shot_structure("C:/my_project/shots/010", "shot_010")

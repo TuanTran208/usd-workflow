@@ -5,6 +5,8 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "omniverse-kit>=106.5.0.162521",
     "pytest>=9.1.1",
+    "pyyaml>=6.0.3",
     "usd-core>=26.8",
 ]

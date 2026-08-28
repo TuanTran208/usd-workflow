@@ -4,6 +4,7 @@ try:
 except ImportError:
     pass # Fallback for testing environments
 
+
 def get_asset_type(namespace: str, nodes: list) -> str:
     """
     Classify the asset based on reference path or parent group name.
@@ -43,9 +44,45 @@ def get_export_flags_for_type(asset_type: str, pipeline_step: str) -> dict:
     flags = {
         "selection": 1,
         "append": 1,
-        "filterTypes": ["nurbsCurve"] 
+
+        "filterTypes": ["nurbsCurve"] ,
+        "exportSkels": "none",
+
+        "exportBlendShapes": 0,
+        "exportUVs" : 1,
     }
-    
+    {
+        "exportDisplayColor": 0,
+        "exportColorSets": 1,
+        "exportComponentTags": 1,
+        "defaultMeshScheme": "catmullClark",
+        "animation": 1,
+        "eulerFilter": 0,
+        "filterTypes": "nurbsCurve",  # Remove NurbCurve
+        "staticSingleSample": 0,
+        "startTime": 0,
+        "endTime": 88,
+        "frameStride": 1,
+        "frameSample": 0.0,
+        "defaultUSDFormat": "usda",
+        "rootPrim": "Baron",
+        "rootPrimType": "xform",
+        "defaultPrim": "Baron",
+        "exportMaterials": 1,
+        "shadingMode": "useRegistry",
+        "convertMaterialsTo": ["UsdPreviewSurface"],
+        "exportAssignedMaterials": 1,
+        "exportRelativeTextures": "automatic",
+        "exportInstances": 1,
+        "exportVisibility": 1,
+        "mergeTransformAndShape": 1,
+        "includeEmptyTransforms": 1,
+        "stripNamespaces": 0,
+        "worldspace": 0,
+        "exportStagesAsRefs": 1,
+        "excludeExportTypes": [],
+        "legacyMaterialScope": 0,
+    }
     if asset_type == "Character":
         flags["exportSkels"] = "auto"
         flags["exportSkin"] = "auto"
@@ -55,8 +92,8 @@ def get_export_flags_for_type(asset_type: str, pipeline_step: str) -> dict:
         flags["exportSkin"] = "auto"
     elif asset_type == "Environment":
         flags["exportInstances"] = 1
-        flags["exportSkels"] = "none"
-        
+
+
     return flags
 
 def export_asset(namespace: str, target_layer_path: str, pipeline_step: str = "layout"):
@@ -65,24 +102,24 @@ def export_asset(namespace: str, target_layer_path: str, pipeline_step: str = "l
     """
     if not cmds.pluginInfo("mayaUsdPlugin", query=True, loaded=True):
         cmds.loadPlugin("mayaUsdPlugin")
-        
+
     ns = namespace.rstrip(":")
-    
+
     nodes = cmds.ls(f"{ns}:*", assemblies=True)
     if not nodes:
         cmds.warning(f"No objects found for namespace '{ns}'")
         return
-        
+
     cmds.select(nodes, replace=True)
-    
+
     asset_type = get_asset_type(ns, nodes)
     root_prim_path = f"/Shot/{asset_type}s/{ns}"
-    
+
     kwargs = get_export_flags_for_type(asset_type, pipeline_step)
     kwargs["file"] = target_layer_path
     kwargs["exportRoots"] = ",".join(nodes)
     kwargs["usdModelRootOverridePath"] = root_prim_path
-    
+    rootPrimType = ""
     # NEW LOGIC: Add frame range if exporting animation
     if pipeline_step == "animation":
         # Get the current playback range in Maya
@@ -91,7 +128,8 @@ def export_asset(namespace: str, target_layer_path: str, pipeline_step: str = "l
         kwargs["startTime"] = start_frame
         kwargs["endTime"] = end_frame
         print(f"Baking animation from frame {start_frame} to {end_frame}")
-    
+
     # Execute export
-    cmds.mayaUsdExport(**kwargs)
+    cmds.mayaUSDExport(**kwargs)
     print(f"Exported {asset_type} '{ns}' to {target_layer_path} at {root_prim_path}")
+# file -force -options ";exportUVs=1;exportSkels=none;exportSkin=none;exportBlendShapes=0;exportDisplayColor=0;;;;;eulerFilter=0;staticSingleSample=0;startTime=1;endTime=1;frameStride=1;frameSample=0.0;defaultUSDFormat=usdc;rootPrim=;rootPrimType=scope;defaultPrim=Nukai_HealingCenter_v003:pPlane3;exportMaterials=1;shadingMode=useRegistry;convertMaterialsTo=[UsdPreviewSurface];exportAssignedMaterials=1;exportRelativeTextures=automatic;exportInstances=1;exportVisibility=1;mergeTransformAndShape=1;includeEmptyTransforms=1;stripNamespaces=0;worldspace=0;exportStagesAsRefs=1;excludeExportTypes=[];legacyMaterialScope=0" -typ "USD Export" -pr -es "D:/Projects/ELM/Animation/Manju Gameplay/Manju/scenes/testing_baron.usd";
