@@ -8,8 +8,9 @@ class GeneralSettings:
     selection: int = 1
     append: int = 0
     filterTypes: List[str] = field(default_factory=lambda: ["nurbsCurve"])
-    defaultUSDFormat: str = "usda"
-
+    defaultUSDFormat: str = "usda" # defaultUSDFormat=usdc
+    rootPrimType="scope"
+    defaultPrim="Nukai_HealingCenter_v003:pPlane3"
 
 @dataclass
 class GeometrySettings:
@@ -17,7 +18,6 @@ class GeometrySettings:
     defaultMeshScheme: str = "none"
     exportColorSets = 1
     exportComponentTags = 1
-    exportDisplayColor: int = 0
     exportSkels: str = field(
         default="none",
         metadata={
@@ -25,6 +25,15 @@ class GeometrySettings:
             "choices": ["none", "auto", "skel"]
         }
     )
+    exportSkin: str = field(
+        default="none",
+        metadata={
+            "help": "Defines skeleton export behavior.",
+            "choices": ["none", "auto", "skel"]
+        }
+    )
+    exportBlendShapes=0,
+    exportDisplayColor=0
 
 
 @dataclass
@@ -32,21 +41,32 @@ class MaterialSettings:
     exportMaterials: int = 1
     shadingMode: str = "useRegistry"
     exportAssignedMaterials = 1
-    exportUVs: int = 1
-
+    convertMaterialsTo=["UsdPreviewSurface"]
+    exportRelativeTextures="automatic"
 
 @dataclass
 class AnimationSettings:
     animation: int = 1
-
+    startTime=1
+    endTime=1
+    frameStride=1
+    frameSample=0.0
+    staticSingleSample=0
     eulerFilter: int = 0
 
 
 @dataclass
 class AdvancedSettings:
-    animation: int = 1
-
-    eulerFilter: int = 0
+    exportInstances=1
+    mergeTransformAndShape=1
+    includeEmptyTransforms=1
+    exportVisibility=1
+    stripNamespaces=0
+    worldspace=0
+    exportStagesAsRefs=1
+    legacyMaterialScope=0
+    includeEmptyTransforms=1
+    excludeExportTypes=[]
 
 
 @dataclass
