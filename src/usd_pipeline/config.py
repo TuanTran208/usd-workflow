@@ -1,106 +1,359 @@
-import yaml
-from dataclasses import dataclass, field, asdict
-from typing import Literal, List
+"""Configuration for Maya -> USD exports.
 
+Flags resolve in three layers, weakest to strongest:
+
+    defaults  ->  asset_types[<type>].overrides  ->  pipeline_steps[<step>].overrides
+
+The dataclasses below are the schema: they declare which flags exist and what
+they default to. The YAML only needs to spell out what differs.
+
+The flag names are the options understood by Maya's `file -typ "USD Export"`
+translator, which are NOT the same as `cmds.mayaUSDExport`'s keyword arguments.
+Anything mayaUSDExport-only (selection, append, filterTypes, exportRoots,
+usdModelRootOverridePath) has no place here.
+"""
+
+import yaml
+from dataclasses import dataclass, field, asdict, fields
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional
+
+
+class ConfigError(ValueError):
+    """Raised when an export config is malformed."""
+
+
+DEFAULT_CONFIG_PATH = Path(__file__).parent / "configs" / "export_config.yaml"
+
+#: Name of the Maya file translator these options belong to.
+USD_EXPORT_TRANSLATOR = "USD Export"
+
+
+# --- flag schema ----------------------------------------------------------
 
 @dataclass
 class GeneralSettings:
-    selection: int = 1
-    append: int = 0
-    filterTypes: List[str] = field(default_factory=lambda: ["nurbsCurve"])
-    defaultUSDFormat: str = "usda" # defaultUSDFormat=usdc
-    rootPrimType="scope"
-    defaultPrim="Nukai_HealingCenter_v003:pPlane3"
+    excludeExportTypes: List[str] = field(default_factory=list)
+    defaultUSDFormat: str = "usda"  # usda | usdc
+    # Assets export flat and are placed in the shot hierarchy by reference, so
+    # rootPrim stays empty unless a config deliberately nests an asset type.
+    rootPrim: str = "Test"
+    rootPrimType: str = "scope"
+    defaultPrim: str = ""
+    stripNamespaces: int = 0
+    worldspace: int = 0
+
 
 @dataclass
 class GeometrySettings:
     exportUVs: int = 1
-    defaultMeshScheme: str = "none"
-    exportColorSets = 1
-    exportComponentTags = 1
+    exportColorSets: int = 1
+    exportComponentTags: int = 1
+    exportDisplayColor: int = 0
+    defaultMeshScheme: str = "catmullClark"
+    filterTypes:str= "nurbsCurve"
     exportSkels: str = field(
         default="none",
         metadata={
             "help": "Defines skeleton export behavior.",
-            "choices": ["none", "auto", "skel"]
-        }
+            "choices": ["none", "auto", "explicit"],
+        },
     )
     exportSkin: str = field(
         default="none",
         metadata={
-            "help": "Defines skeleton export behavior.",
-            "choices": ["none", "auto", "skel"]
-        }
+            "help": "Defines skin cluster export behavior.",
+            "choices": ["none", "auto", "explicit"],
+        },
     )
-    exportBlendShapes=0,
-    exportDisplayColor=0
+    exportBlendShapes: int = 0
+    
 
 
 @dataclass
 class MaterialSettings:
     exportMaterials: int = 1
     shadingMode: str = "useRegistry"
-    exportAssignedMaterials = 1
-    convertMaterialsTo=["UsdPreviewSurface"]
-    exportRelativeTextures="automatic"
+    convertMaterialsTo: List[str] = field(default_factory=lambda: ["UsdPreviewSurface"])
+    exportAssignedMaterials: int = 1
+    exportRelativeTextures: str = "automatic"
+    legacyMaterialScope: int = 0
+
 
 @dataclass
 class AnimationSettings:
-    animation: int = 1
-    startTime=1
-    endTime=1
-    frameStride=1
-    frameSample=0.0
-    staticSingleSample=0
+    animation: int = 0
     eulerFilter: int = 0
+    staticSingleSample: int = 0
+    # startTime/endTime are only a fallback: export_asset overwrites them with
+    # Maya's playback range when the pipeline step bakes animation.
+    startTime: float = 1.0
+    endTime: float = 1.0
+    frameStride: float = 1.0
+    frameSample: float = 0.0
 
 
 @dataclass
 class AdvancedSettings:
-    exportInstances=1
-    mergeTransformAndShape=1
-    includeEmptyTransforms=1
-    exportVisibility=1
-    stripNamespaces=0
-    worldspace=0
-    exportStagesAsRefs=1
-    legacyMaterialScope=0
-    includeEmptyTransforms=1
-    excludeExportTypes=[]
+    exportStagesAsRefs: int = 1
+    exportVisibility: int = 1
+    exportInstances: int = 1
+    mergeTransformAndShape: int = 1
+    includeEmptyTransforms: int = 1
+
+SECTIONS = {
+    "general": GeneralSettings,
+    "geometry": GeometrySettings,
+    "materials": MaterialSettings,
+    "animation": AnimationSettings,
+    "advanced": AdvancedSettings,
+}
+
+
+def _section_flags(section: str) -> set:
+    return {f.name for f in fields(SECTIONS[section])}
+
+
+def _build_flag_index() -> Dict[str, str]:
+    """Map every flag to its section, refusing a flag declared in two sections.
+
+    A duplicate would make the flattened merge order ambiguous.
+    """
+    index: Dict[str, str] = {}
+    for section in SECTIONS:
+        for flag in _section_flags(section):
+            if flag in index:
+                raise ConfigError(
+                    f"Flag '{flag}' is declared in both '{index[flag]}' and '{section}'"
+                )
+            index[flag] = section
+    return index
+
+
+_FLAG_TO_SECTION = _build_flag_index()
+
+
+# --- asset types and pipeline steps ---------------------------------------
+
+@dataclass
+class AssetTypeMatch:
+    """Substrings identifying an asset type. Matching is case-insensitive."""
+    path_contains: List[str] = field(default_factory=list)
+    group_contains: List[str] = field(default_factory=list)
+
+
+@dataclass
+class AssetTypeConfig:
+    match: AssetTypeMatch = field(default_factory=AssetTypeMatch)
+    overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
+class PipelineStepConfig:
+    overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+
+def _default_sections() -> Dict[str, Any]:
+    return {name: section_cls() for name, section_cls in SECTIONS.items()}
+
+
+def _validate_overrides(overrides: Any, where: str) -> Dict[str, Dict[str, Any]]:
+    """Reject unknown sections and flags so typos fail loudly at load time."""
+    if not isinstance(overrides, dict):
+        raise ConfigError(f"{where}: expected a mapping of section -> flags")
+
+    for section, flags in overrides.items():
+        if section not in SECTIONS:
+            raise ConfigError(
+                f"{where}: unknown section '{section}'. "
+                f"Known sections: {', '.join(SECTIONS)}"
+            )
+        if not isinstance(flags, dict):
+            raise ConfigError(f"{where}.{section}: expected a mapping of flag -> value")
+        known = _section_flags(section)
+        for flag in flags:
+            if flag not in known:
+                raise ConfigError(
+                    f"{where}.{section}: unknown flag '{flag}'. "
+                    f"Known flags: {', '.join(sorted(known))}"
+                )
+    return overrides
+
+
+def _flatten(overrides: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    flat: Dict[str, Any] = {}
+    for flags in overrides.values():
+        flat.update(flags)
+    return flat
+
+
+def _serialize_value(value: Any) -> str:
+    """Render one value the way the USD Export translator expects it."""
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(_serialize_value(item) for item in value) + "]"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float) and value.is_integer():
+        # Maya writes whole frame numbers as `startTime=1`, not `startTime=1.0`.
+        return str(int(value))
+    return str(value)
+
+
+def to_options_string(flags: Dict[str, Any]) -> str:
+    """Serialize resolved flags into the `;key=value` string `file` expects."""
+    return "".join(f";{key}={_serialize_value(value)}" for key, value in flags.items())
 
 
 @dataclass
 class USDExportConfig:
-    general: GeneralSettings = field(default_factory=GeneralSettings)
-    materials: MaterialSettings = field(default_factory=MaterialSettings)
-    animation: AnimationSettings = field(default_factory=AnimationSettings)
+    defaults: Dict[str, Any] = field(default_factory=_default_sections)
+    asset_types: Dict[str, AssetTypeConfig] = field(default_factory=dict)
+    pipeline_steps: Dict[str, PipelineStepConfig] = field(default_factory=dict)
+    fallback_asset_type: str = "Prop"
 
-    def to_maya_flags(self) -> dict:
-        """Flattens the configuration for Maya's commands."""
-        flags = {}
-        flags.update(asdict(self.general))
-        flags.update(asdict(self.materials))
-        flags.update(asdict(self.animation))
+    # --- lookups ---
+
+    def _asset_type(self, name: str) -> AssetTypeConfig:
+        try:
+            return self.asset_types[name]
+        except KeyError:
+            known = ", ".join(self.asset_types) or "<none>"
+            raise ConfigError(
+                f"Unknown asset type '{name}'. Configured asset types: {known}"
+            ) from None
+
+    def _pipeline_step(self, name: str) -> PipelineStepConfig:
+        try:
+            return self.pipeline_steps[name]
+        except KeyError:
+            known = ", ".join(self.pipeline_steps) or "<none>"
+            raise ConfigError(
+                f"Unknown pipeline step '{name}'. Configured steps: {known}"
+            ) from None
+
+    # --- resolution ---
+
+    def flags_for(
+        self,
+        asset_type: Optional[str] = None,
+        pipeline_step: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Flatten the three layers into one mayaUSDExport kwargs dict."""
+        flags: Dict[str, Any] = {}
+        for section in self.defaults.values():
+            flags.update(asdict(section))
+        if asset_type is not None:
+            flags.update(_flatten(self._asset_type(asset_type).overrides))
+        if pipeline_step is not None:
+            flags.update(_flatten(self._pipeline_step(pipeline_step).overrides))
         return flags
 
-    def save_to_yaml(self, filepath: str):
-        """Serializes the dataclasses and saves them to a YAML file."""
-        with open(filepath, 'w') as f:
-            # asdict() turns the nested dataclasses into a nested dictionary
-            # default_flow_style=False ensures a clean, vertical YAML layout
-            yaml.dump(asdict(self), f, default_flow_style=False, sort_keys=False)
+    def options_for(
+        self,
+        asset_type: Optional[str] = None,
+        pipeline_step: Optional[str] = None,
+    ) -> str:
+        """Resolved flags as the options string for `file -typ "USD Export"`."""
+        return to_options_string(self.flags_for(asset_type, pipeline_step))
+
+    def classify(
+        self,
+        reference_path: Optional[str] = None,
+        group_names: Iterable[str] = (),
+    ) -> str:
+        """Identify an asset type from its reference path or parent groups.
+
+        The reference path is the stronger signal, so it wins over group names.
+        Asset types are tried in the order they appear in the config.
+        """
+        path = (reference_path or "").lower()
+        if path:
+            for name, cfg in self.asset_types.items():
+                if any(token.lower() in path for token in cfg.match.path_contains):
+                    return name
+
+        groups = [g.upper() for g in group_names or ()]
+        if groups:
+            for name, cfg in self.asset_types.items():
+                for token in cfg.match.group_contains:
+                    if any(token.upper() in group for group in groups):
+                        return name
+
+        return self.fallback_asset_type
+
+    # --- serialization ---
+
+    def save_to_yaml(self, filepath: str) -> None:
+        data = {
+            "fallback_asset_type": self.fallback_asset_type,
+            "defaults": {name: asdict(inst) for name, inst in self.defaults.items()},
+            "asset_types": {
+                name: {"match": asdict(cfg.match), "overrides": cfg.overrides}
+                for name, cfg in self.asset_types.items()
+            },
+            "pipeline_steps": {
+                name: {"overrides": cfg.overrides}
+                for name, cfg in self.pipeline_steps.items()
+            },
+        }
+        with open(filepath, "w", encoding="utf-8") as f:
+            yaml.dump(data, f, default_flow_style=False, sort_keys=False)
 
     @classmethod
-    def load_from_yaml(cls, filepath: str) -> 'USDExportConfig':
-        """Loads a YAML file and reconstructs the configuration object."""
-        with open(filepath, 'r') as f:
+    def load_from_yaml(cls, filepath: str) -> "USDExportConfig":
+        with open(filepath, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            raise ConfigError(f"{filepath}: expected a top-level mapping")
 
-        # Reconstruct each sub-dataclass.
-        # Using .get(key, {}) combined with ** unpacking means if a section
-        # is missing from the YAML, it safely uses the dataclass defaults.
-        general = GeneralSettings(**data.get('general', {}))
-        materials = MaterialSettings(**data.get('materials', {}))
-        animation = AnimationSettings(**data.get('animation', {}))
+        defaults_data = _validate_overrides(data.get("defaults") or {}, "defaults")
+        defaults = {
+            name: section_cls(**defaults_data.get(name, {}))
+            for name, section_cls in SECTIONS.items()
+        }
 
-        return cls(general=general, materials=materials, animation=animation)
+        asset_types = {}
+        for name, raw in (data.get("asset_types") or {}).items():
+            raw = raw or {}
+            match_raw = raw.get("match") or {}
+            unknown = set(match_raw) - {"path_contains", "group_contains"}
+            if unknown:
+                raise ConfigError(
+                    f"asset_types.{name}.match: unknown key(s) "
+                    f"{', '.join(sorted(unknown))}. "
+                    f"Available: path_contains, group_contains"
+                )
+            asset_types[name] = AssetTypeConfig(
+                match=AssetTypeMatch(**match_raw),
+                overrides=_validate_overrides(
+                    raw.get("overrides") or {}, f"asset_types.{name}.overrides"
+                ),
+            )
+
+        pipeline_steps = {}
+        for name, raw in (data.get("pipeline_steps") or {}).items():
+            raw = raw or {}
+            pipeline_steps[name] = PipelineStepConfig(
+                overrides=_validate_overrides(
+                    raw.get("overrides") or {}, f"pipeline_steps.{name}.overrides"
+                )
+            )
+
+        return cls(
+            defaults=defaults,
+            asset_types=asset_types,
+            pipeline_steps=pipeline_steps,
+            fallback_asset_type=data.get("fallback_asset_type", "Prop"),
+        )
+
+
+def load_default_config() -> USDExportConfig:
+    """Load the config shipped with the package."""
+    return USDExportConfig.load_from_yaml(str(DEFAULT_CONFIG_PATH))
+
+
+def load_config(filepath: Optional[str] = None) -> USDExportConfig:
+    """Load `filepath`, or the shipped default when no path is given."""
+    if filepath is None:
+        return load_default_config()
+    return USDExportConfig.load_from_yaml(filepath)

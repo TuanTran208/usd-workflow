@@ -1,0 +1,110 @@
+# Maya -> USD export configuration.
+#
+# These are the options understood by `file -typ "USD Export"` (NOT the keyword
+# arguments of cmds.mayaUSDExport, which differ). Flags resolve weakest to
+# strongest:
+#   defaults -> asset_types[<type>].overrides -> pipeline_steps[<step>].overrides
+#
+# Only list what differs from the schema defaults in config.py. Unknown section
+# or flag names are rejected when this file loads, so typos surface immediately.
+#
+# To add an asset type: add an entry under `asset_types` with its `match` rules
+# and whatever flags it needs. No code change.
+
+fallback_asset_type: Prop
+
+defaults:
+  general:
+    excludeExportTypes: []
+    defaultUSDFormat: usda
+    # Assets export flat; the shot layers place them by reference.
+    rootPrim: "Characters/Test"
+    rootPrimType: xform
+    defaultPrim: ""
+    # Drops the `ns:` prefix from prim names. Safe one-asset-per-file; in a
+    # batch export it can merge two assets that share a root node name, so
+    # export_assets() refuses rather than write a silently-merged file.
+    stripNamespaces: 1
+    worldspace: 0
+  geometry:
+    exportUVs: 1
+    exportColorSets: 1
+    exportComponentTags: 1
+    exportDisplayColor: 0
+    defaultMeshScheme: catmullClark # none
+    filterTypes: nurbsCurve
+    exportSkels: none
+    exportSkin: none
+    exportBlendShapes: 0
+  materials:
+    exportMaterials: 1
+    shadingMode: useRegistry
+    convertMaterialsTo: [UsdPreviewSurface]
+    exportAssignedMaterials: 1
+    exportRelativeTextures: automatic
+    legacyMaterialScope: 0
+  animation:
+    animation: 0
+    eulerFilter: 0
+    staticSingleSample: 0
+    frameStride: 1
+    frameSample: 0.0
+  advanced:
+    exportStagesAsRefs: 1
+    exportVisibility: 1
+    exportInstances: 1
+    mergeTransformAndShape: 1
+    includeEmptyTransforms: 1
+
+# Matching is case-insensitive. The reference path is checked first across all
+# types, then parent group names. First match wins, in the order listed here.
+asset_types:
+  Character:
+    match:
+      path_contains: ["/characters/", "/chars/"]
+      group_contains: [CHR]
+    overrides:
+      geometry:
+        exportSkels: auto
+        exportSkin: auto
+        exportBlendShapes: 0
+
+  Environment:
+    match:
+      path_contains: ["/environments/", "/env/"]
+      group_contains: [ENV]
+    overrides:
+      advanced:
+        exportInstances: 1
+
+  Prop:
+    match:
+      path_contains: ["/props/"]
+      group_contains: [PRP]
+    overrides: {}
+
+pipeline_steps:
+  layout:
+    overrides:
+      animation:
+        animation: 0
+        staticSingleSample: 1
+
+  animation:
+    overrides:
+      animation:
+        animation: 1
+        eulerFilter: 1
+        staticSingleSample: 0
+
+  lighting:
+    overrides:
+      animation:
+        animation: 0
+        staticSingleSample: 1
+# file -force -options ";exportUVs=1;exportSkels=auto;exportSkin=auto;exportBlendShapes=0;exportDisplayColor=0;;exportColorSets=1;exportComponentTags=1;defaultMeshScheme=none;animation=1;eulerFilter=0;staticSingleSample=0;startTime=1;endTime=73;frameStride=1;frameSample=0.0;defaultUSDFormat=usda;rootPrim=Characters/Test;rootPrimType=xform;defaultPrim=Characters/Test;exportMaterials=1;shadingMode=useRegistry;convertMaterialsTo=[UsdPreviewSurface];exportAssignedMaterials=1;exportRelativeTextures=automatic;exportInstances=1;exportVisibility=1;mergeTransformAndShape=1;includeEmptyTransforms=1;stripNamespaces=0;worldspace=0;exportStagesAsRefs=1;excludeExportTypes=[];legacyMaterialScope=0" -typ "USD Export" -pr -es "E:/MyProject/USD_Pipeline/datasets/demo/Kena_Kena_Rig_MASTER_manual.usd";
+# file -force -options ";exportUVs=1;exportSkels=auto;exportSkin=auto;exportBlendShapes=0;exportDisplayColor=0;filterTypes=nurbsCurve;exportColorSets=1;exportComponentTags=1;defaultMeshScheme=catmullClark;animation=1;eulerFilter=0;staticSingleSample=0;startTime=1;endTime=73;frameStride=1;frameSample=0.0;defaultUSDFormat=usda;rootPrim=Characters/Test;rootPrimType=xform;defaultPrim=Characters/Test;exportMaterials=1;shadingMode=useRegistry;convertMaterialsTo=[UsdPreviewSurface];exportAssignedMaterials=1;exportRelativeTextures=automatic;exportInstances=1;exportVisibility=1;mergeTransformAndShape=1;includeEmptyTransforms=1;stripNamespaces=0;worldspace=0;exportStagesAsRefs=1;excludeExportTypes=[];legacyMaterialScope=0" -typ "USD Export" -pr -es "E:/MyProject/USD_Pipeline/datasets/demo/Kena_Kena_Rig_MASTER_manual_no_nurbs.usd";
+
+# include
+# file -force -options ";exportUVs=1;exportSkels=auto;exportSkin=auto;exportBlendShapes=0;exportDisplayColor=0;filterTypes=nurbsCurve;exportColorSets=1;exportComponentTags=1;defaultMeshScheme=catmullClark;animation=1;eulerFilter=0;staticSingleSample=0;startTime=0;endTime=73;frameStride=1;frameSample=0.0;defaultUSDFormat=usda;rootPrim=Kena;rootPrimType=xform;defaultPrim=Kena;exportMaterials=1;shadingMode=useRegistry;convertMaterialsTo=[UsdPreviewSurface];exportAssignedMaterials=1;exportRelativeTextures=automatic;exportInstances=1;exportVisibility=1;mergeTransformAndShape=1;includeEmptyTransforms=1;stripNamespaces=0;worldspace=0;exportStagesAsRefs=1;excludeExportTypes=[];legacyMaterialScope=0" -typ "USD Export" -pr -es "E:/MyProject/USD_Pipeline/datasets/demo/include.usd";
+# file -force -options ";exportUVs=1;exportSkels=auto;exportSkin=auto;exportBlendShapes=0;exportDisplayColor=0;filterTypes=nurbsCurve;exportColorSets=1;exportComponentTags=1;defaultMeshScheme=catmullClark;animation=1;eulerFilter=0;staticSingleSample=0;startTime=0;endTime=73;frameStride=1;frameSample=0.0;defaultUSDFormat=usda;rootPrim=Kena;rootPrimType=xform;defaultPrim=Kena;exportMaterials=1;shadingMode=useRegistry;convertMaterialsTo=[UsdPreviewSurface];exportAssignedMaterials=1;exportRelativeTextures=automatic;exportInstances=1;exportVisibility=1;mergeTransformAndShape=1;includeEmptyTransforms=1;stripNamespaces=0;worldspace=0;exportStagesAsRefs=1;excludeExportTypes=[];legacyMaterialScope=0" -typ "USD Export" -pr -es "E:/MyProject/USD_Pipeline/datasets/demo/no_include.usd";
