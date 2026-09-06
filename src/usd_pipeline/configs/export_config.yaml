@@ -63,7 +63,21 @@ asset_types:
     match:
       path_contains: ["/characters/", "/chars/"]
       group_contains: [CHR]
+    # Only the joints the rigger tagged, plus the geo. The rig controls and the
+    # helper joints that merely drive them have no place in the USD file.
+    selection:
+      object_sets: [EXPORT_ANIMATION_SET]
+      include_groups: [geo_grp]
+      exclude_groups: [rig_grp, ctrl_grp]
+    bake:
+      types: [joint]
+      attributes: [translate, rotate, scale]
+      sample_by: 1.0
     overrides:
+      general:
+        # A parent path only: export_asset appends the namespace as the leaf,
+        # so each asset lands on Characters/<namespace>.
+        rootPrim: Characters
       geometry:
         exportSkels: auto
         exportSkin: auto
