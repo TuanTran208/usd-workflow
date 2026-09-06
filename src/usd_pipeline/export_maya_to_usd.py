@@ -9,15 +9,21 @@ the two accept different option sets, and the file translator is the one the
 Maya USD export UI itself drives.
 """
 
-from typing import Iterable, List, Optional, Sequence, Tuple, Union
+import re
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 try:
     import maya.cmds as cmds
 except ImportError:
     cmds = None  # Fallback for testing environments
 
+from . import baking, node_selection
 from .config import (
     USD_EXPORT_TRANSLATOR,
+    BakeRules,
+    SelectionRules,
     USDExportConfig,
     load_config,
     to_options_string,
@@ -54,6 +60,61 @@ def get_asset_type(namespace: str, nodes: Sequence[str], config: USDExportConfig
         reference_path=_query_reference_path(nodes),
         group_names=_query_parent_groups(nodes),
     )
+
+
+_ILLEGAL_PRIM_CHARS = re.compile(r"[^A-Za-z0-9_]")
+
+
+def _sanitize_prim_name(name: str) -> str:
+    """Coerce `name` into a legal USD identifier.
+
+    Nested namespaces contain `:` and filename stems contain `.`, `-` and
+    spaces — all illegal in a prim name, and all reachable from the two
+    sources we derive the leaf from.
+    """
+    cleaned = _ILLEGAL_PRIM_CHARS.sub("_", name)
+    if not cleaned:
+        return "_"
+    if cleaned[0].isdigit():
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+def _root_prim(namespace: Optional[str], target_path: str, configured: str) -> str:
+    """Join the config's parent path with a per-asset leaf.
+
+    `configured` is the asset type's `rootPrim`, read as a parent path rather
+    than a full prim path: the namespace is what makes each asset land
+    somewhere different. Unnamespaced assets — a T-pose in its own file — have
+    no namespace to use, so the output filename names the prim instead.
+    """
+    leaf = (namespace or "").rstrip(":") or Path(target_path).stem
+    prefix = (configured or "").strip("/")
+    leaf = _sanitize_prim_name(leaf)
+    return f"{prefix}/{leaf}" if prefix else leaf
+
+
+def _classify(
+    namespace: Optional[str],
+    target_path: str,
+    config: USDExportConfig,
+    asset_type: Optional[str],
+) -> str:
+    """Decide the asset type, strongest signal first.
+
+    Selection rules come from the asset type but classification reads the
+    nodes, so this runs before the real gather: it probes the namespace to get
+    something to classify, and the resolved type's rules then gather what
+    actually exports. With no namespace there is nothing to probe, so the
+    output path stands in — publish paths mirror asset type in practice.
+    """
+    if asset_type:
+        return asset_type
+    if namespace:
+        probe = cmds.ls(f"{namespace.rstrip(':')}:*", long=True) or []
+        if probe:
+            return get_asset_type(namespace, probe, config)
+    return config.classify(reference_path=target_path.replace("\\", "/"))
 
 
 def _resolve_config(config: Union[USDExportConfig, str, None]) -> USDExportConfig:
