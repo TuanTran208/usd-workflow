@@ -38,9 +38,8 @@ class GeneralSettings:
     # Assets export flat and are placed in the shot hierarchy by reference, so
     # rootPrim stays empty unless a config deliberately nests an asset type.
     rootPrim: str = "Test"
-    rootPrimType: str = "scope"
+    rootPrimType: str = "xform"
     defaultPrim: str = ""
-    stripNamespaces: int = 0
     worldspace: int = 0
 
 
@@ -100,6 +99,8 @@ class AdvancedSettings:
     exportInstances: int = 1
     mergeTransformAndShape: int = 1
     includeEmptyTransforms: int = 1
+    stripNamespaces: int = 1
+
 
 SECTIONS = {
     "general": GeneralSettings,

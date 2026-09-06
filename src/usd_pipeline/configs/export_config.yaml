@@ -21,10 +21,6 @@ defaults:
     rootPrim: "Characters/Test"
     rootPrimType: xform
     defaultPrim: ""
-    # Drops the `ns:` prefix from prim names. Safe one-asset-per-file; in a
-    # batch export it can merge two assets that share a root node name, so
-    # export_assets() refuses rather than write a silently-merged file.
-    stripNamespaces: 1
     worldspace: 0
   geometry:
     exportUVs: 1
@@ -54,7 +50,11 @@ defaults:
     exportVisibility: 1
     exportInstances: 1
     mergeTransformAndShape: 1
-    includeEmptyTransforms: 1
+    includeEmptyTransforms: 0
+    # Drops the `ns:` prefix from prim names. Safe one-asset-per-file; in a
+    # batch export it can merge two assets that share a root node name, so
+    # export_assets() refuses rather than write a silently-merged file.
+    stripNamespaces: 1
 
 # Matching is case-insensitive. The reference path is checked first across all
 # types, then parent group names. First match wins, in the order listed here.

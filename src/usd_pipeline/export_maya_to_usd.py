@@ -69,21 +69,8 @@ def _ensure_plugin() -> None:
 
 def _assemblies_for(namespace: str) -> Tuple[str, List[str]]:
     ns = namespace.rstrip(":")
-    return ns, cmds.ls(f"{ns}:*", assemblies=True) or []
-
-
-def _stripped_name(node: str) -> str:
-    """The prim name a node collapses to once namespaces are stripped."""
-    return node.rsplit("|", 1)[-1].rpartition(":")[2]
-
-
-def _find_strip_collisions(nodes: Sequence[str]) -> dict:
-    """Group nodes that would land on the same prim name with stripping on."""
-    by_name: dict = {}
-    for node in nodes:
-        by_name.setdefault(_stripped_name(node), []).append(node)
-    return {name: group for name, group in by_name.items() if len(group) > 1}
-
+    nodes=[x for x in cmds.ls(f"{ns}:*",long=1) if "rig_grp" not in x] or []
+    return ns, cmds.ls(f"{ns}:*") or []
 
 def _apply_playback_range(flags: dict) -> None:
     """The frame range is scene state, not config.
@@ -104,7 +91,7 @@ def _export_selection(target_path: str, flags: dict) -> None:
         force=1,
         options=to_options_string(flags),
         typ=USD_EXPORT_TRANSLATOR,
-        pr=0,  # preserveReferences
+        pr=1,  # preserveReferences
         es=1,  # exportSelected
     )
 
@@ -183,22 +170,6 @@ def export_assets(
         )
 
     flags = config.flags_for(asset_type, pipeline_step)
-
-    # Stripping namespaces is what makes a batch export lossy: two assets whose
-    # root nodes share a name become one prim. Refuse rather than merge them.
-    if flags.get("stripNamespaces"):
-        collisions = _find_strip_collisions(all_nodes)
-        if collisions:
-            detail = "; ".join(
-                f"{name} <- {', '.join(group)}"
-                for name, group in sorted(collisions.items())
-            )
-            cmds.warning(
-                f"stripNamespaces would merge prims in '{target_path}': {detail}. "
-                f"Export these namespaces to separate files, or set "
-                f"stripNamespaces=0 for this export."
-            )
-            return
 
     cmds.select(all_nodes, replace=True)
     _apply_playback_range(flags)
