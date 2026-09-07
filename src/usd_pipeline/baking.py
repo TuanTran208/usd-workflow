@@ -43,6 +43,7 @@ def bake_joints(
     joints = joints_to_bake(nodes, rules)
     if not joints:
         return []
+    cmds.refresh(suspend=True)
     cmds.bakeResults(
         joints,
         simulation=True,
@@ -57,4 +58,5 @@ def bake_joints(
         sparseAnimCurveBake=False,
         preserveOutsideKeys=False,
     )
+    cmds.refresh(suspend=False)
     return joints

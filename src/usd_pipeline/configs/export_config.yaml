@@ -18,7 +18,7 @@ defaults:
     excludeExportTypes: []
     defaultUSDFormat: usda
     # Assets export flat; the shot layers place them by reference.
-    rootPrim: "Characters/Test"
+    rootPrim: ""
     rootPrimType: xform
     defaultPrim: ""
     worldspace: 0
@@ -68,16 +68,17 @@ asset_types:
     selection:
       object_sets: [EXPORT_ANIMATION_SET]
       include_groups: [geo_grp]
-      exclude_groups: [rig_grp, ctrl_grp]
+      exclude_groups: [rig_grp]
+      types: [mesh]
     bake:
       types: [joint]
       attributes: [translate, rotate, scale]
       sample_by: 1.0
     overrides:
-      general:
-        # A parent path only: export_asset appends the namespace as the leaf,
-        # so each asset lands on Characters/<namespace>.
-        rootPrim: Characters
+      # general:
+      #   # A parent path only: export_asset appends the namespace as the leaf,
+      #   # so each asset lands on Characters/<namespace>.
+      #   rootPrim: Characters
       geometry:
         exportSkels: auto
         exportSkin: auto
@@ -85,7 +86,7 @@ asset_types:
 
   Environment:
     match:
-      path_contains: ["/environments/", "/env/"]
+      path_contains: ["/environments/","/Environment/", "/env/"]
       group_contains: [ENV]
     overrides:
       advanced:
@@ -95,6 +96,11 @@ asset_types:
     match:
       path_contains: ["/props/"]
       group_contains: [PRP]
+    overrides: {}
+  Camera:
+    match:
+      path_contains: ["/Misc/","/Camera/"]
+      group_contains: [CAM]
     overrides: {}
 
 pipeline_steps:
