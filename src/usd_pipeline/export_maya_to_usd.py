@@ -12,7 +12,7 @@ Maya USD export UI itself drives.
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable, Iterator, List, Optional, Sequence, Union
+from typing import Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 import yaml
 
@@ -189,15 +189,24 @@ def _rules_for(
     return config.asset_types[asset_type].selection
 
 
-def _apply_playback_range(flags: dict) -> None:
+def _apply_playback_range(
+    flags: dict, frame_range: Optional[Tuple[float, float]] = None
+) -> None:
     """The frame range is scene state, not config.
 
-    When the resolved flags say to bake animation, take the range from Maya's
-    playback options; otherwise leave the config's static range alone.
+    When the resolved flags say to bake animation, take the range from
+    `frame_range` if the caller gave one, else from Maya's playback options;
+    otherwise leave the config's static range alone. An explicit range exists
+    because a sequence's layout export must span the whole sequence, and the
+    publish script that runs it cannot be relied on to set the playback range.
     """
     if flags.get("animation"):
-        flags["startTime"] = cmds.playbackOptions(query=True, minTime=True)
-        flags["endTime"] = cmds.playbackOptions(query=True, maxTime=True)
+        if frame_range is not None:
+            flags["startTime"] = float(frame_range[0])
+            flags["endTime"] = float(frame_range[1])
+        else:
+            flags["startTime"] = cmds.playbackOptions(query=True, minTime=True)
+            flags["endTime"] = cmds.playbackOptions(query=True, maxTime=True)
         print(f"Baking animation from frame {flags['startTime']} to {flags['endTime']}")
 
 
@@ -281,6 +290,7 @@ def export_asset(
     selection: Optional[SelectionRules] = None,
     asset_type: Optional[str] = None,
     restore_scene: bool = True,
+    frame_range: Optional[Tuple[float, float]] = None,
 ) -> Optional[str]:
     """Export one asset from Maya to its own USD file.
 
@@ -293,7 +303,13 @@ def export_asset(
 
     `selection` replaces the asset type's rules for this call. `asset_type`
     skips classification. `restore_scene=False` leaves baked joints in the
-    scene, which is faster and only appropriate in batch.
+    scene, which is faster and only appropriate in batch. `frame_range` is a
+    (start, end) pair that replaces Maya's playback range for the bake and the
+    export; it only matters when the step animates.
+
+    This does not consult the step's asset type allowlist: asking for one asset
+    by name is an explicit request. The allowlist is applied by `export_assets`,
+    which picks assets from the whole scene.
 
     The file is overwritten. Place the result in a shot layer by referencing it.
     Returns the path written, or None when there was nothing to export.
@@ -312,7 +328,7 @@ def export_asset(
         return None
 
     flags = config.flags_for(asset_type, pipeline_step)
-    _apply_playback_range(flags)
+    _apply_playback_range(flags, frame_range)
     flags["rootPrim"] = _root_prim(namespace, target_path, flags.get("rootPrim", ""))
 
     with _baked(nodes, config.asset_types[asset_type].bake, flags, restore_scene):
@@ -349,13 +365,15 @@ def _write_manifest(
     pipeline_step: str,
     config: USDExportConfig,
     prefix: str = "",
+    frame_range: Optional[Tuple[float, float]] = None,
 ) -> str:
     """Record what a batch produced, for whatever builds the shot next.
 
     The asset type is the reason this file exists: it decides which scope an
     asset lands in, and neither the exported filename nor the USD file itself
     carries it. The frame range rides along because the shot's layers all want
-    the same one.
+    the same one: the explicit `frame_range` the batch exported with if there
+    was one, else Maya's playback range when the step animates.
 
     `prefix` is the one the batch gave its files, so the manifest sits with
     them under the same name: a layout batch and an animation batch sharing an
@@ -366,18 +384,21 @@ def _write_manifest(
     that reads well by hand — a shot laid out from assets that never came
     through `export_assets` just needs this file written manually.
     """
-    frame_range = None
-    if config.flags_for(None, pipeline_step).get("animation"):
-        frame_range = [
+    if frame_range is not None:
+        recorded_range = [float(frame_range[0]), float(frame_range[1])]
+    elif config.flags_for(None, pipeline_step).get("animation"):
+        recorded_range = [
             cmds.playbackOptions(query=True, minTime=True),
             cmds.playbackOptions(query=True, maxTime=True),
         ]
+    else:
+        recorded_range = None
 
     manifest = {
         "version": 1,
         "output_dir": str(directory).replace("\\", "/"),
         "pipeline_step": pipeline_step,
-        "frame_range": frame_range,
+        "frame_range": recorded_range,
         "fps": _scene_fps(),
         "assets": [
             {**entry, "path": entry["path"].replace("\\", "/")} for entry in exported
@@ -403,6 +424,7 @@ def export_assets(
     extension: str = ".usd",
     restore_scene: bool = True,
     write_manifest: bool = True,
+    frame_range: Optional[Tuple[float, float]] = None,
 ) -> List[str]:
     """Export each asset in the scene to its own USD file under `output_dir`.
 
@@ -428,6 +450,16 @@ def export_assets(
     files, recording each asset's type and the frame range. scaffold_shot can
     read it to bucket assets into the shot's scopes — neither the filenames nor
     the USD files themselves carry the asset type.
+
+    `frame_range` is a (start, end) pair used for every asset's bake and
+    recorded in the manifest in place of Maya's playback range. A sequence
+    layout export passes the whole sequence's range here, because the playback
+    range is not something the publish script can be trusted to have set.
+
+    Assets whose type the `pipeline_step` does not export (its `asset_types`
+    allowlist) are skipped with a printed note: Anim must never export a
+    Camera or Environment, or it would override the camera layout set. A
+    skipped asset is neither a failure nor in the manifest.
     """
     config = _resolve_config(config)
     _ensure_plugin()
@@ -459,6 +491,13 @@ def export_assets(
             continue
         claimed[filename] = namespace
         asset_type = _classify(namespace, str(directory / filename), config, None)
+        if not config.step_exports(pipeline_step, asset_type):
+            types = config.pipeline_steps[pipeline_step].asset_types
+            print(
+                f"Skipping {asset_type} '{namespace}': the '{pipeline_step}' "
+                f"step exports only {', '.join(types)}"
+            )
+            continue
 
         try:
             path = export_asset(
@@ -468,6 +507,7 @@ def export_assets(
                 config=config,
                 selection=selection,
                 restore_scene=restore_scene,
+                frame_range=frame_range,
             )
         except Exception as error:
             # A rig the translator chokes on, an empty selection, a locked
@@ -499,7 +539,9 @@ def export_assets(
     # shot from, so an asset that failed must be absent from it rather than
     # present and unresolvable.
     if write_manifest and exported:
-        _write_manifest(directory, exported, pipeline_step, config, prefix)
+        _write_manifest(
+            directory, exported, pipeline_step, config, prefix, frame_range
+        )
 
     print(f"Exported {len(written)} of {len(namespaces)} asset(s) to {directory}")
     if failed:
@@ -517,6 +559,7 @@ def export_combined(
     config: Union[USDExportConfig, str, None] = None,
     selection: Optional[list] = None,
     restore_scene: bool = True,
+    frame_range: Optional[Tuple[float, float]] = None,
 ) -> Optional[str]:
     """Export several namespaced assets into a single USD file in one pass.
 
@@ -532,6 +575,10 @@ def export_combined(
 
     `rootPrim` stays as configured here: many namespaces share one file, so no
     single namespace can be its root.
+
+    `frame_range` replaces Maya's playback range for the bake and the export,
+    as in `export_assets`. The step's asset type allowlist is not applied here:
+    the caller names the namespaces, so they are taken as asked for.
     """
     config = _resolve_config(config)
     _ensure_plugin()
@@ -566,7 +613,7 @@ def export_combined(
         )
 
     flags = config.flags_for(asset_type, pipeline_step)
-    _apply_playback_range(flags)
+    _apply_playback_range(flags, frame_range)
 
     with _baked(all_nodes, bake_rules, flags, restore_scene):
         cmds.select(all_nodes, replace=True)
