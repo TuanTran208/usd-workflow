@@ -1,0 +1,158 @@
+"""Sequence scaffold tests: the sequence's own layers and the baked SequenceCamera.
+
+Like the shot tests, these compose real stages off real files in a temp
+directory. The layout export is one animated character (`Baron`, translate.x
+equal to the frame, so any offset mistake shows up as a wrong number) and two
+camera exports with different focal lengths, so a test can tell which shot's
+camera the sequence camera is showing at a given frame.
+
+The helpers are shared with the shot and aggregator tests further down.
+"""
+
+import os
+
+import pytest
+import yaml
+from pxr import Sdf, Usd, UsdGeom
+
+from src.usd_pipeline.scaffold_sequence import scaffold_sequence
+from src.usd_pipeline.shot_table import (
+    SequenceWarning,
+    ShotEntry,
+    ShotTable,
+    read_shot_table,
+)
+
+
+# --- helpers --------------------------------------------------------------
+
+def _fresh_stage(path):
+    """An empty stage at `path`, rewritten if a previous call left one there.
+
+    `CreateNew` refuses a layer the registry already holds, and the
+    re-scaffold tests write the same exports twice.
+    """
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    layer = Sdf.Layer.FindOrOpen(path) or Sdf.Layer.CreateNew(path)
+    layer.Clear()
+    return Usd.Stage.Open(layer)
+
+
+def _write_animated(path, root, frames, value):
+    """`/<root>` Xform, translate.x = value(f) for f in frames, defaultPrim set."""
+    stage = _fresh_stage(path)
+    xform = UsdGeom.Xform.Define(stage, f"/{root}")
+    op = xform.AddTranslateOp()
+    for f in frames:
+        op.Set((float(value(f)), 0.0, 0.0), f)
+    stage.SetDefaultPrim(xform.GetPrim())
+    stage.GetRootLayer().Save()
+    return path
+
+
+def _write_camera_export(path, root, frames, focal):
+    """`/<root>` Xform with child `def Camera "ExportCam"`; translate.x = f and focalLength = focal(f) per frame."""
+    stage = _fresh_stage(path)
+    xform = UsdGeom.Xform.Define(stage, f"/{root}")
+    op = xform.AddTranslateOp()
+    cam = UsdGeom.Camera.Define(stage, f"/{root}/ExportCam")
+    for f in frames:
+        op.Set((float(f), 0.0, 0.0), f)
+        cam.GetFocalLengthAttr().Set(float(focal(f)), f)
+    stage.SetDefaultPrim(xform.GetPrim())
+    stage.GetRootLayer().Save()
+    return path
+
+
+def _table(shots=(("shot010", 1001, 1050, "CamA"), ("shot020", 1051, 1120, "CamB")), fps=30.0):
+    return ShotTable("SEQ010", fps, [
+        ShotEntry(name, start, end, camera, "ExportCam") for name, start, end, camera in shots
+    ])
+
+
+def _layout_manifest(tmp, assets, fps=30.0, frame_range=(1001, 1120)):
+    """YAML export manifest; assets = [(namespace, asset_type, path)]."""
+    path = os.path.join(str(tmp), "layout_export", "export_manifest.yaml")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    data = {
+        "pipeline_step": "layout",
+        "frame_range": list(frame_range),
+        "fps": fps,
+        "assets": [{"namespace": namespace, "asset_type": asset_type, "path": asset_path}
+                   for namespace, asset_type, asset_path in assets],
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        yaml.safe_dump(data, handle, sort_keys=False)
+    return path
+
+
+def _sequence(tmp, table=None, fps_in_manifest=30.0, extra_assets=()):
+    """Writes Baron (1001..1120, x == f), CamA and CamB camera exports (focal 35 and 50),
+    the layout manifest (plus `extra_assets`, same tuples as _layout_manifest), then
+    scaffold_sequence(tmp/SEQ010, 'SEQ010', table, manifest).
+    Returns (seq_dir, root_path, baron_layout_path)."""
+    tmp = str(tmp)
+    frames = range(1001, 1121)
+    export_dir = os.path.join(tmp, "layout_export")
+    baron = _write_animated(os.path.join(export_dir, "Baron.usda"), "Baron", frames, lambda f: f)
+    cam_a = _write_camera_export(os.path.join(export_dir, "CamA.usda"), "CamA", frames, lambda f: 35.0)
+    cam_b = _write_camera_export(os.path.join(export_dir, "CamB.usda"), "CamB", frames, lambda f: 50.0)
+    assets = [("Baron", "Character", baron), ("CamA", "Camera", cam_a), ("CamB", "Camera", cam_b)]
+    assets.extend(extra_assets)
+    manifest = _layout_manifest(tmp, assets, fps=fps_in_manifest)
+
+    seq_dir = os.path.join(tmp, "SEQ010")
+    root = scaffold_sequence(seq_dir, "SEQ010", table if table is not None else _table(), manifest)
+    return seq_dir, root, baron
+
+
+def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Characters"):
+    """Writes a cache at <seq_dir>/../anim/<shot>_<name>.usda with root prim `root or name`,
+    then attaches it to the shot (Task 7: hand-authored Anim_v001; Task 8: via add_animation)."""
+    raise NotImplementedError("filled in with the aggregator (Task 7)")
+
+
+# --- the sequence's own layers --------------------------------------------
+
+def test_sequence_root_sublayers_strongest_first_and_spans_the_table(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    layer = Sdf.Layer.FindOrOpen(root)
+    assert [os.path.basename(p) for p in layer.subLayerPaths] == [
+        "SEQ010_lighting.usda", "SEQ010_animation.usda", "SEQ010_layout.usda"]
+    assert (layer.startTimeCode, layer.endTimeCode, layer.defaultPrim) == (1001, 1120, "World")
+
+
+def test_the_table_is_copied_beside_the_sequence(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    assert read_shot_table(os.path.join(seq_dir, "SEQ010_manifest.yaml")).shots[1].name == "shot020"
+
+
+# --- the sequence camera --------------------------------------------------
+
+def test_sequence_camera_cuts_between_shot_cameras(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    stage = Usd.Stage.Open(root)
+    cam = UsdGeom.Camera(stage.GetPrimAtPath("/World/Camera/SequenceCamera"))
+    assert cam.GetFocalLengthAttr().Get(1010) == 35.0
+    assert cam.GetFocalLengthAttr().Get(1051) == 50.0
+    xf = UsdGeom.Xformable(cam.GetPrim())
+    assert xf.ComputeLocalToWorldTransform(Usd.TimeCode(1060)).ExtractTranslation()[0] == 1060.0
+
+
+def test_a_shot_camera_missing_from_the_layout_is_an_error(tmp_path):
+    table = _table(shots=(("shot010", 1001, 1050, "CamA"), ("shot020", 1051, 1120, "CamZ")))
+    with pytest.raises(ValueError, match="shot020.*CamZ"):
+        _sequence(tmp_path, table=table)
+
+
+def test_camera_prim_that_is_not_a_camera_is_an_error(tmp_path):
+    table = _table()
+    table.shots[0].camera_prim = "NotHere"
+    with pytest.raises(ValueError, match="shot010.*NotHere"):
+        _sequence(tmp_path, table=table)
+
+
+def test_fps_mismatch_with_the_layout_manifest_warns_and_the_table_wins(tmp_path):
+    with pytest.warns(SequenceWarning, match="24.*30"):
+        seq_dir, root, _ = _sequence(tmp_path, fps_in_manifest=24.0)
+    assert Sdf.Layer.FindOrOpen(root).framesPerSecond == 30
