@@ -89,6 +89,8 @@ asset_types:
       path_contains: ["/environments/","/Environment/", "/env/"]
       group_contains: [ENV]
     overrides:
+      animation:
+        animation: 0
       advanced:
         exportInstances: 1
 
@@ -101,6 +103,8 @@ asset_types:
     match:
       path_contains: ["/Misc/","/Camera/"]
       group_contains: [CAM]
+    selection:
+      exclude_groups: ["ExportCam_GRP"]
     overrides: {}
 
 pipeline_steps:

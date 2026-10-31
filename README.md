@@ -62,6 +62,9 @@ for module in (config, node_selection, baking, export_maya_to_usd):
 | `scene_reference_namespaces()` | Just the list of loaded reference namespaces, no export. |
 | `scaffold_shot(shot_dir, shot_name, ...)` | Build the shot's layers and write one layout version. Runs outside Maya. |
 | `set_layout_version(shot_dir, shot_name, v)` | Switch an existing shot to another layout version from code. |
+| `add_animation(shot_dir, shot_name, ...)` | Add animation caches to a shot as `Anim_v###` variants. Runs outside Maya. |
+| `animation_versions(shot_dir, shot_name)` | The `Anim_v###` variants each asset has. |
+| `set_representation(shot_dir, shot_name, asset, variant)` | Pick an asset's arc: `Layout` or one of its `Anim_v###`. |
 
 ---
 
@@ -89,9 +92,20 @@ export_assets(
 - **Filenames** — the namespace names the file. A nested namespace
   (`show:Baron`) flattens `:` to `_`. If two namespaces would land on the same
   filename, the second warns and is skipped rather than overwriting the first.
+  The manifest takes the same prefix — `sh010_export_manifest.yaml` — so a
+  layout batch and an animation batch can share an output directory without the
+  second overwriting the first's asset types.
 - **Isolation** — one asset failing warns and moves on; the return value tells
   you what actually landed, so a broken rig does not cost you the rest of the
-  batch.
+  batch. A raised error, an empty selection and a translator that returned
+  quietly without writing a file are treated alike: the asset is warned about,
+  left out of the manifest, and the batch continues. A closing warning names
+  every asset that did not make it.
+- **The manifest is what landed** — the file on disk is the proof, not the
+  `cmds.file` call returning, because `file -es` can refuse a selection and
+  still return normally. A path in the manifest that was never written would
+  become a shot payloading a file that does not exist, with the asset quietly
+  missing from the layout.
 
 ```python
 # A named subset, with a prefix
@@ -258,8 +272,15 @@ D:\shots\shot_010\
 ```
 
 Index 0 of `subLayers` is strongest, so a lighting note beats an animation note
-beats layout. The animation and lighting layers are created empty and are
-**never** rewritten by a re-scaffold — they hold hand-authored work.
+beats layout. The lighting layer is created empty and is **never** rewritten by
+a re-scaffold — it holds hand-authored work.
+
+The root layer declares `defaultPrim = "Shot"`. That is layer metadata, not
+composed state, so the root has to say it itself even though the layout
+sublayer defines `/Shot` — an Omniverse import has nothing to anchor on
+otherwise. A shot scaffolded before this landed is repaired by running
+`scaffold_shot` on it again; the root layer is opened rather than cleared, so
+sublayers and overrides you added by hand survive.
 
 ### Switching versions is a dropdown, not a file edit
 
@@ -315,6 +336,68 @@ hundreds of megabytes and the artist should pay only for what they load.
 Paths are relative where possible (so the shot stays movable) and absolute
 when the asset sits on another drive, which has no relative form on Windows.
 
+### The animation layer
+
+`add_animation` writes those `Anim_v###` variants. Same two inputs as
+`scaffold_shot` — an explicit list, or an export run's manifest:
+
+```python
+from src.usd_pipeline.scaffold_shot import add_animation, ShotAsset
+
+# straight off an animation export
+add_animation(r"D:\shots\shot_030", "shot_030", manifest=r"D:\temp\anim")
+
+# or by hand
+add_animation(r"D:\shots\shot_030", "shot_030", animations=[
+    ShotAsset("Kena_001", r"D:\publish\anim\Kena_001_anim.usd", "Characters"),
+])
+```
+
+The cache is not a second prim. It joins the `Representation` set already on
+the asset prim, and the animation layer is stronger than layout, so selecting
+`Anim_v001` there means the layout payload never composes — one arc, the same
+prim path, no doubled geometry:
+
+```usda
+over "Kena_001" (
+    variants = { string Representation = "Anim_v001" }
+    prepend variantSets = "Representation"
+) {
+    variantSet "Representation" = {
+        "Anim_v001" ( prepend payload = @../publish/anim/Kena_001_anim.usd@ ) { }
+    }
+}
+```
+
+**Versions are per asset, not per shot.** Re-running for one character takes it
+to `Anim_v002` and leaves the rest where they are, since a shot is rarely
+re-animated all at once. `version=` rewrites a specific one instead of adding.
+
+```python
+from src.usd_pipeline.scaffold_shot import animation_versions, set_representation
+
+animation_versions(r"D:\shots\shot_030", "shot_030")
+# {'Kena_001': ['Anim_v001', 'Anim_v002'], 'crate_01': ['Anim_v001']}
+
+set_representation(shot_dir, "shot_030", "Kena_001", "Anim_v001")  # older take
+set_representation(shot_dir, "shot_030", "Kena_001", "Layout")     # back to layout
+```
+
+Two things it does deliberately:
+
+- **The asset name is checked against the layout.** An `over` on a path no
+  layout prim occupies composes to nothing, so the cache would be silently
+  missing from the shot; an unknown name raises instead, listing the names the
+  shot does have.
+- **A manifest's frame range goes to the root layer.** Stage time codes are
+  read from the root layer alone, so writing the range into the animation
+  sublayer would leave the timeline untouched. Only the time metadata is
+  written — up axis and scale stay as the scaffold set them.
+
+Like the lighting layer, the animation layer is never cleared: re-scaffolding
+layout does not touch it, and adding `Anim_v002` leaves `Anim_v001` on disk and
+selectable.
+
 ### The three ways to name the assets
 
 `assets=` is the authoritative input — no export or manifest involved:
@@ -328,10 +411,14 @@ scaffold_shot(r"D:\shots\shot_010", "shot_010", assets=[
 ], frame_range=(0, 88), fps=30)
 ```
 
-`manifest=` reads that same list out of an export run. `export_assets` writes
-`export_manifest.yaml` beside the files, because the asset type — which decides
-the scope an asset lands in — is carried by neither the filename nor the USD
-file. It also carries the frame range and fps. Pass the file or its directory.
+`manifest=` reads that same list out of an export run — `scaffold_shot` and
+`add_animation` both take it. `export_assets` writes
+`<prefix>export_manifest.yaml` beside the files, because the asset type — which
+decides the scope an asset lands in — is carried by neither the filename nor
+the USD file. It also carries the frame range and fps. Pass the file or its
+directory; a directory finds a prefixed manifest too, so you never repeat the
+prefix you already gave the export. Two manifests in one directory raise rather
+than pick one.
 
 ```yaml
 version: 1
@@ -415,7 +502,7 @@ src/usd_pipeline/
   node_selection.py       selection rules -> the node list to select
   baking.py               joint bake before the translator runs
   config.py               schema, validation, flag resolution, options string
-  scaffold_shot.py        shot layers, layout versions, variant switching (no Maya)
+  scaffold_shot.py        shot layers, layout + anim versions, switching (no Maya)
   configs/export_config.yaml
 tests/                    pytest; Maya is not importable, `cmds` is a recording fake
 ```
@@ -437,8 +524,13 @@ use `uv run python -m pytest`.
   merge signature; those cases belong on `export_combined` now.
 - The `stripNamespaces` comment in the YAML describes a batch name-collision
   refusal that is no longer in the code.
-- There are no tests yet for `scene_reference_namespaces`, the per-file
-  `export_assets`, or `scaffold_shot`. The scaffold's composition, versioning
-  and switching were verified by hand against real USD files, not pytest.
-- `shot_010_animation.usda` is scaffolded empty. Writing the per-character
-  `Anim_v###` variants into it is the next step.
+- There are no tests yet for `scene_reference_namespaces` or the per-file
+  `export_assets`. `tests/test_scaffold_shot.py` does now compose real stages
+  off real files to cover the root layer's `defaultPrim`, the layout arc, and
+  the animation layer's variants and switching.
+- 41 tests fail on `main` and still do: `test_export_maya_to_usd.py` (19),
+  `test_export_selection_bake.py` (13), `test_baking.py` (5), `test_config*`
+  (3), `test_node_selection.py` (1). They are the stale-fake and old-signature
+  cases above, not regressions from the shot work.
+- Nothing writes the lighting layer yet — it is scaffolded empty and filled by
+  hand. A `add_lighting` mirroring `add_animation` is the obvious next step.

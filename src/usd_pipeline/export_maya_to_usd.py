@@ -241,7 +241,6 @@ def _baked(
 
 
 def _export_selection(target_path: str, flags: dict) -> None:
-    print(to_options_string(flags))
     cmds.file(
         target_path,
         force=1,
@@ -250,6 +249,28 @@ def _export_selection(target_path: str, flags: dict) -> None:
         pr=1,  # preserveReferences
         es=1,  # exportSelected
     )
+
+
+def _landed(target_path: str, label: str) -> bool:
+    """Whether the batch's export actually left a file behind.
+
+    `file -es` can warn and return normally when the translator refuses a
+    selection — a node type it will not translate, a locked path, a skeleton it
+    cannot resolve — so a call that did not raise is not proof of an export.
+
+    Checked in the batch rather than in `export_asset`, because the batch is
+    what writes the manifest: a path recorded there that was never written
+    becomes a shot payloading a file that does not exist, and an asset quietly
+    missing from the layout. A direct `export_asset` call still returns its
+    path and leaves the translator's own warnings to the caller.
+    """
+    if Path(target_path).is_file():
+        return True
+    cmds.warning(
+        f"Export of '{label}' wrote no file to '{target_path}'; "
+        f"leaving it out of the manifest"
+    )
+    return False
 
 
 def export_asset(
@@ -327,6 +348,7 @@ def _write_manifest(
     exported: Sequence[dict],
     pipeline_step: str,
     config: USDExportConfig,
+    prefix: str = "",
 ) -> str:
     """Record what a batch produced, for whatever builds the shot next.
 
@@ -334,6 +356,11 @@ def _write_manifest(
     asset lands in, and neither the exported filename nor the USD file itself
     carries it. The frame range rides along because the shot's layers all want
     the same one.
+
+    `prefix` is the one the batch gave its files, so the manifest sits with
+    them under the same name: a layout batch and an animation batch sharing an
+    output directory each keep their own, where one plain `export_manifest.yaml`
+    would leave the second overwriting the first.
 
     YAML, like the export config, so there is one format in the repo and one
     that reads well by hand — a shot laid out from assets that never came
@@ -357,7 +384,7 @@ def _write_manifest(
         ],
     }
 
-    path = directory / MANIFEST_NAME
+    path = directory / f"{prefix}{MANIFEST_NAME}"
     path.write_text(
         yaml.safe_dump(manifest, sort_keys=False, default_flow_style=False),
         encoding="utf-8",
@@ -391,12 +418,16 @@ def export_assets(
 
     Returns the paths actually written. One asset failing is warned about and
     skipped rather than abandoning the rest of the batch — a broken rig in
-    shot 40 should not cost you the other three exports.
+    shot 40 should not cost you the other three exports. A raised error, an
+    empty selection and a translator that wrote no file are all handled the
+    same way: warn, leave the asset out of the manifest, carry on. A closing
+    warning names everything that did not make it, so a farm log shows what
+    needs re-exporting without a diff of the output directory.
 
-    `write_manifest` also drops an `export_manifest.json` beside the files,
-    recording each asset's type and the frame range. scaffold_shot can read it
-    to bucket assets into the shot's scopes — neither the filenames nor the USD
-    files themselves carry the asset type.
+    `write_manifest` also drops a `<prefix>export_manifest.yaml` beside the
+    files, recording each asset's type and the frame range. scaffold_shot can
+    read it to bucket assets into the shot's scopes — neither the filenames nor
+    the USD files themselves carry the asset type.
     """
     config = _resolve_config(config)
     _ensure_plugin()
@@ -414,6 +445,7 @@ def export_assets(
 
     written: List[str] = []
     exported: List[dict] = []
+    failed: List[str] = []
     claimed: dict = {}
     for namespace in namespaces:
         filename = _filename_for(namespace, prefix, extension)
@@ -428,34 +460,53 @@ def export_assets(
         claimed[filename] = namespace
         asset_type = _classify(namespace, str(directory / filename), config, None)
 
-        # try:
-        print(namespace)
-        print(config)
-        print(str(directory / filename))
-        path = export_asset(
-            namespace,
-            str(directory / filename),
-            pipeline_step=pipeline_step,
-            config=config,
-            selection=selection,
-            restore_scene=restore_scene,
-        )
-        # except Exception as error:
-        #     cmds.warning(f"Export failed for '{namespace}': {error}")
-        #     continue
-        if path:
-            written.append(path)
-            exported.append({
-                "namespace": namespace,
-                "asset_type": asset_type,
-                "path": path,
-                "root_prim": _root_prim(namespace, path, ""),
-            })
+        try:
+            path = export_asset(
+                namespace,
+                str(directory / filename),
+                pipeline_step=pipeline_step,
+                config=config,
+                selection=selection,
+                restore_scene=restore_scene,
+            )
+        except Exception as error:
+            # A rig the translator chokes on, an empty selection, a locked
+            # path: whatever went wrong is this asset's problem, not the
+            # batch's. Name it and move on.
+            cmds.warning(f"Export failed for '{namespace}': {error}")
+            failed.append(namespace)
+            continue
 
+        if not path:
+            # Nothing to export — export_asset warned already. Recorded here
+            # only so the summary can name it.
+            failed.append(namespace)
+            continue
+
+        if not _landed(path, namespace):
+            failed.append(namespace)
+            continue
+
+        written.append(path)
+        exported.append({
+            "namespace": namespace,
+            "asset_type": asset_type,
+            "path": path,
+            "root_prim": _root_prim(namespace, path, ""),
+        })
+
+    # Only what actually landed: the manifest is what scaffold_shot builds the
+    # shot from, so an asset that failed must be absent from it rather than
+    # present and unresolvable.
     if write_manifest and exported:
-        _write_manifest(directory, exported, pipeline_step, config)
+        _write_manifest(directory, exported, pipeline_step, config, prefix)
 
     print(f"Exported {len(written)} of {len(namespaces)} asset(s) to {directory}")
+    if failed:
+        cmds.warning(
+            f"{len(failed)} of {len(namespaces)} asset(s) did not export and "
+            f"are absent from the manifest: {', '.join(failed)}"
+        )
     return written
 
 

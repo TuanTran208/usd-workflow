@@ -293,10 +293,10 @@ class USDExportConfig:
         flags: Dict[str, Any] = {}
         for section in self.defaults.values():
             flags.update(asdict(section))
-        if asset_type is not None:
-            flags.update(_flatten(self._asset_type(asset_type).overrides))
         if pipeline_step is not None:
             flags.update(_flatten(self._pipeline_step(pipeline_step).overrides))
+        if asset_type is not None:
+            flags.update(_flatten(self._asset_type(asset_type).overrides))
         return flags
 
     def options_for(
@@ -338,6 +338,10 @@ class USDExportConfig:
         data = {
             "fallback_asset_type": self.fallback_asset_type,
             "defaults": {name: asdict(inst) for name, inst in self.defaults.items()},
+            "pipeline_steps": {
+                name: {"overrides": cfg.overrides}
+                for name, cfg in self.pipeline_steps.items()
+            },
             "asset_types": {
                 name: {
                     "match": asdict(cfg.match),
@@ -346,10 +350,6 @@ class USDExportConfig:
                     "overrides": cfg.overrides,
                 }
                 for name, cfg in self.asset_types.items()
-            },
-            "pipeline_steps": {
-                name: {"overrides": cfg.overrides}
-                for name, cfg in self.pipeline_steps.items()
             },
         }
         with open(filepath, "w", encoding="utf-8") as f:
