@@ -4,7 +4,7 @@ The shot is four layers. The root sublayers the other three, strongest first,
 so a lighting note beats an animation note beats layout:
 
     <shot>.usda            subLayers = [lighting, animation, layout]
-                           defaultPrim = Shot, so an import has an anchor
+                           defaultPrim = World, so an import has an anchor
     <shot>_lighting.usda
     <shot>_animation.usda  per-asset animation versions, from add_animation
     <shot>_layout.usda     a version selector, not the layout itself
@@ -13,7 +13,7 @@ so a lighting note beats an animation note beats layout:
 Both version axes are variant sets, so switching is a dropdown in Omniverse,
 usdview or Maya rather than a file edit:
 
-  * `/Shot` carries `layoutVersion`. Each variant payloads one content file, so
+  * `/World` carries `layoutVersion`. Each variant payloads one content file, so
     a new layout version is a new file plus one more variant — older versions
     stay on disk and stay selectable.
   * every asset prim carries `Representation`, holding a `Layout` variant here.
@@ -40,7 +40,8 @@ import yaml
 from pxr import Sdf, Tf, Usd, UsdGeom
 
 
-SHOT_PATH = "/Shot"
+ROOT_PATH = "/World"
+SHOT_PATH = ROOT_PATH  # alias, kept for one release
 
 LAYOUT_VERSION_SET = "layoutVersion"
 REPRESENTATION_SET = "Representation"
@@ -208,7 +209,7 @@ def _apply(stage: Usd.Stage, settings: ShotSettings) -> None:
 
 
 def _shot_prim(stage: Usd.Stage, define: bool = True) -> Usd.Prim:
-    """`/Shot` as an Xform, or as an `over` in the contributing layers."""
+    """`/World` as an Xform, or as an `over` in the contributing layers."""
     if define:
         prim = UsdGeom.Xform.Define(stage, SHOT_PATH).GetPrim()
         stage.SetDefaultPrim(prim)
@@ -291,9 +292,9 @@ def _write_layout_content(
     taken: Dict[str, Set[str]] = {}
     for asset in assets:
         name = _unique(asset.name, taken.setdefault(asset.category, set()))
-        prim = UsdGeom.Xform.Define(
-            stage, f"{SHOT_PATH}/{asset.category}/{name}"
-        ).GetPrim()
+        # No type here: a `def Xform` would beat the export's SkelRoot and
+        # leave a character unskinned, so the payload supplies the type.
+        prim = stage.DefinePrim(f"{SHOT_PATH}/{asset.category}/{name}")
 
         # The payload goes on the asset prim itself rather than a child, so the
         # prim path stays the same whichever representation is selected — that
@@ -375,7 +376,7 @@ def _write_root(path: str, sublayers: Sequence[str], settings: ShotSettings) -> 
 # --- the animation layer's view of the shot -------------------------------
 
 def _asset_prims(stage: Usd.Stage) -> List[Usd.Prim]:
-    """The asset prims of a shot stage: `/Shot/<category>/<asset>`.
+    """The asset prims of a shot stage: `/World/<category>/<asset>`.
 
     `GetAllChildren`, not `GetChildren`: in the animation layer these are
     `over`s, and the default predicate skips an undefined prim.
