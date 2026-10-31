@@ -312,7 +312,8 @@ def test_a_gap_shows_blocking(tmp_path):
 def test_aggregator_points_at_a_manifest_and_never_interpolates_missing_values(tmp_path):
     seq_dir, root, _ = _sequence(tmp_path)
     _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0)
-    layer = Sdf.Layer.FindOrOpen(os.path.join(seq_dir, "SEQ010_animation.usda"))  # a spec expires with the layer that holds it
+    # a spec expires with the layer that holds it
+    layer = Sdf.Layer.FindOrOpen(os.path.join(seq_dir, "SEQ010_animation.usda"))
     clips = layer.GetPrimAtPath("/World/Characters/Baron").GetInfo("clips")["default"]
     assert clips["manifestAssetPath"].path.endswith("clips/Baron.manifest.usda")
     assert "interpolateMissingClipValues" not in clips
@@ -373,14 +374,16 @@ def test_add_animation_on_a_sequence_shot_rebuilds_the_aggregator_and_leaves_the
     cache_layer.Save()
     manifest = str(tmp_path / "anim" / "export_manifest.yaml")
     with open(manifest, "w", encoding="utf-8") as handle:
-        yaml.safe_dump({"pipeline_step": "animation", "frame_range": [0.0, 49.0], "fps": 30.0,
+        # A range unlike the shot's local 0..49, so a root rewritten from it would show.
+        yaml.safe_dump({"pipeline_step": "animation", "frame_range": [1001.0, 1050.0], "fps": 30.0,
                         "assets": [{"namespace": "Baron", "asset_type": "Character", "path": cache}]},
                        handle)
     shot_dir = os.path.join(seq_dir, "shots", "shot010")
     add_animation(shot_dir, "shot010", manifest=manifest)
     stage = Usd.Stage.Open(root)  # an attribute expires with the stage that opened it
     assert stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate").Get(1010)[0] == -1.0
-    assert Sdf.Layer.FindOrOpen(os.path.join(shot_dir, "shot010.usda")).endTimeCode == 49
+    shot_root = Sdf.Layer.FindOrOpen(os.path.join(shot_dir, "shot010.usda"))
+    assert (shot_root.startTimeCode, shot_root.endTimeCode) == (0, 49)
 
 
 def test_add_animation_checks_names_against_the_sequence_layout(tmp_path):
