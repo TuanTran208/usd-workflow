@@ -6,7 +6,7 @@ lives here and every shot borrows it. On disk:
     <seq>.usda             subLayers = [lighting, animation, layout]
                            defaultPrim = World, timeline = the whole table
     <seq>_lighting.usda
-    <seq>_animation.usda
+    <seq>_animation.usda   generated from the shots: Value Clips, never hand-edited
     <seq>_layout.usda      the layoutVersion selector, as in a shot
     layout/<seq>_layout_v001.usda   one version's content, plus SequenceCamera
     <seq>_manifest.yaml    a copy of the shot table this layout was built from
@@ -37,15 +37,26 @@ so the whole sequence plays back through one viewport. It is baked into the
 layout content rather than composed, because "camera A until 1050, then
 camera B" has no composition arc; it is a per-frame choice.
 
+`<seq>_animation.usda` is the other: the aggregator. Animation is authored
+per shot, each cache on its shot's own 0-based timeline, and the sequence has
+to play them back to back on its timeline. Value Clips do exactly that, per
+asset, so the layer is generated from the shots by
+`rebuild_sequence_animation` rather than authored, and rebuilt whenever a
+shot's animation or the table changes.
+
 Like scaffold_shot, this module never imports Maya.
 """
 
 import os
+from collections import Counter
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
-from pxr import Sdf, Tf, Usd, UsdGeom
+from pxr import Gf, Sdf, Tf, Usd, UsdGeom, Vt
 
 from .scaffold_shot import (
+    ANIM_VARIANT_PREFIX,
+    LAYOUT_VARIANT,
+    REPRESENTATION_SET,
     ROOT_PATH,
     ShotAsset,
     ShotSettings,
@@ -54,6 +65,7 @@ from .scaffold_shot import (
     _content_path,
     _layer,
     _paths,
+    _selected_layout_version,
     _shot_prim,
     _write_contribution_layer,
     _write_layout_content,
@@ -62,6 +74,7 @@ from .scaffold_shot import (
     next_layout_version,
     read_manifest,
 )
+from .sequence_clips import build_slots, clip_active, clip_times, write_clip_manifest
 from .shot_table import (
     ShotEntry,
     ShotTable,
@@ -271,12 +284,27 @@ def write_shot_root(
     layer.Save()
 
 
-def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) -> None:
-    """Every table shot's directory, then a warning for any the table lost.
+def _warn_unknown_shots(shots_dir: str, table: ShotTable) -> None:
+    """Warn for every shot folder on disk that the table does not list.
 
-    A shot folder no longer in the table is left alone rather than deleted:
-    it may hold lighting or animation work, and a shot dropped from a cut is
-    often back in the next one.
+    The folder is left alone rather than deleted: it may hold lighting or
+    animation work, and a shot dropped from a cut is often back in the next
+    one. Its animation simply stops reaching the sequence, which is what the
+    warning is for.
+    """
+    known = {shot.name for shot in table.shots}
+    if not os.path.isdir(shots_dir):
+        return
+    for name in sorted(os.listdir(shots_dir)):
+        if name not in known and os.path.isdir(os.path.join(shots_dir, name)):
+            warn(f"{name} is on disk but not in the shot table")
+
+
+def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) -> None:
+    """Every table shot's directory.
+
+    Folders the table no longer lists are reported by the aggregator rebuild,
+    which `scaffold_sequence` runs last, so the warning is given once.
     """
     paths = _sequence_paths(seq_dir, seq_name)
     names = camera_names(content)
@@ -292,11 +320,201 @@ def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) ->
                         [shot_paths["lighting"], shot_paths["animation"], shot_paths["layout"]],
                         paths["layout"], shot, table.fps)
 
-    known = {shot.name for shot in table.shots}
-    shots_dir = paths["shots_dir"]
-    for name in sorted(os.listdir(shots_dir)):
-        if name not in known and os.path.isdir(os.path.join(shots_dir, name)):
-            warn(f"{name} is on disk but not in the shot table")
+
+# --- the aggregator -------------------------------------------------------
+
+def _asset_specs(layer: Sdf.Layer) -> List[Sdf.PrimSpec]:
+    """The prim specs at `/World/<scope>/<asset>` in one layer.
+
+    Read off the layer rather than a stage: everything needed is in the one
+    file, and a stage would open every payload to show it.
+    """
+    world = layer.GetPrimAtPath(ROOT_PATH)
+    if world is None:
+        return []
+    return [asset for scope in world.nameChildren for asset in scope.nameChildren]
+
+
+def _variant_payload(layer: Sdf.Layer, spec: Sdf.PrimSpec, variant: str) -> Optional[str]:
+    """The absolute path a `Representation` variant payloads, or None if this layer has none."""
+    variant_set = spec.variantSets.get(REPRESENTATION_SET)
+    variant_spec = variant_set.variants.get(variant) if variant_set else None
+    payloads = variant_spec.primSpec.payloadList.prependedItems if variant_spec else []
+    if not payloads:
+        return None
+    return layer.ComputeAbsolutePath(payloads[0].assetPath)
+
+
+def _layout_exports(content: str) -> Dict[str, str]:
+    """`{prim path: layout export path}` for every asset in one layout version.
+
+    The cameras are left out: the sequence is viewed through SequenceCamera,
+    which is baked from them, so clipping a shot camera would change nothing
+    anyone looks through.
+    """
+    layer = Sdf.Layer.FindOrOpen(content)
+    if layer is None:
+        raise ValueError(f"layout content '{content}' is missing")
+    exports: Dict[str, str] = {}
+    for spec in _asset_specs(layer):
+        if spec.path.GetParentPath() == Sdf.Path(CAMERA_SCOPE):
+            continue
+        path = _variant_payload(layer, spec, LAYOUT_VARIANT)
+        if path:
+            exports[str(spec.path)] = path
+    return exports
+
+
+def _selected_caches(
+    seq_dir: str, table: ShotTable, layout: Dict[str, str], version: str
+) -> Dict[str, Dict[str, str]]:
+    """`{prim path: {shot name: cache path}}` for each shot's selected `Anim_` variant.
+
+    Read from each shot's animation layer, which is where `add_animation`
+    authors the variant and its selection. A shot whose asset still selects
+    `Layout` contributes nothing, and the asset falls back to blocking there.
+    An asset the current layout version no longer has is skipped with a
+    warning: there is no layout export to fall back to around it.
+    """
+    caches: Dict[str, Dict[str, str]] = {}
+    for shot in table.shots:
+        layer = Sdf.Layer.FindOrOpen(_paths(shot_dir_for(seq_dir, shot.name), shot.name)["animation"])
+        if layer is None:
+            continue
+        for spec in _asset_specs(layer):
+            path, name = str(spec.path), spec.name
+            if path not in layout:
+                warn(f"{shot.name}: animation layer has '{name}', which layout {version} does not")
+                continue
+            selection = spec.variantSelections.get(REPRESENTATION_SET, "")
+            if not selection.startswith(ANIM_VARIANT_PREFIX):
+                continue
+            cache = _variant_payload(layer, spec, selection)
+            if cache is None:
+                warn(f"{shot.name}: '{name}' selects {selection}, but its animation "
+                     f"layer has no payload for it; using layout")
+                continue
+            caches.setdefault(path, {})[shot.name] = cache
+    return caches
+
+
+def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_name: str) -> None:
+    """The spec's mismatch rules for one asset's caches.
+
+    A different root prim is an error: the clip reads one prim path from every
+    file, so the cache would compose as nothing at all. A cache that starts
+    late or runs short or long still plays, from its frame 0 for the shot's
+    length, so those only warn.
+    """
+    for shot_name, cache in by_shot.items():
+        layer = Sdf.Layer.FindOrOpen(cache)
+        if layer is None:
+            raise ValueError(f"{shot_name}: cache for '{name}' is missing: {cache}")
+        if layer.defaultPrim != prim_name:
+            raise ValueError(
+                f"{shot_name}: cache for '{name}' has defaultPrim '{layer.defaultPrim}', "
+                f"layout export has '{prim_name}'")
+        start, end = layer.startTimeCode, layer.endTimeCode
+        if start != 0:
+            warn(f"{shot_name}: cache for '{name}' starts at {start:g}, expected 0")
+        frames = int(end - start) + 1
+        count = table.shot(shot_name).frame_count
+        if frames != count:
+            warn(f"{shot_name}: {name} cache is {frames} frames, shot is {count} frames")
+
+
+def rebuild_sequence_animation(seq_dir: str, seq_name: str) -> str:
+    """Regenerate `<seq>_animation.usda` from the shots' selected caches.
+
+    Every asset with a selected `Anim_` cache in at least one shot gets a
+    Value Clip set on its `/World/<scope>/<asset>` prim. Clips are a
+    per-asset arc, and they are stronger than the layout payload underneath,
+    so they replace that asset's blocking for the whole sequence; an asset
+    with no cache anywhere gets nothing and keeps composing from layout.
+
+    There is one slot per table row, plus one per gap, so the clip arrays
+    read like the table: slot n is a shot or the space between two. A shot
+    without a cache, and every gap, gets a slot that plays the layout export
+    at the same sequence frames. That is not redundant with leaving those
+    frames out: once an asset has clips, some clip is always active (the
+    first reaches back to the start of time, each runs until the next begins,
+    the last runs on forever), so frames left out would read a neighbouring
+    shot's cache, held at its end, instead of the blocking.
+
+    Each asset also gets a clip manifest, `clips/<asset>.manifest.usda`. It
+    tells USD up front which attributes the clips carry, rather than USD
+    opening every clip to find out, and it is where an attribute the layout
+    holds only as a default keeps that default in slots whose file does not
+    sample it. `interpolateMissingClipValues` is never set: a value invented
+    across a cut is worse than one reported missing.
+
+    Everything is checked before anything is written, so a bad cache leaves
+    the previous aggregator and manifests in place. The layer is built from
+    scratch at `<target>.tmp.usda` and moved over the target in one step,
+    then reloaded if open, so a stage holding it never reads a half-written
+    file. It is built as a file beside the target rather than as an anonymous
+    layer because the clip paths are relative to `seq_dir`: an anonymous layer
+    has no location to resolve them from, and USD warns about every clip as
+    it is authored.
+
+    Returns the aggregator path.
+    """
+    paths = _sequence_paths(seq_dir, seq_name)
+    table = read_shot_table(paths["table"])
+    version = _selected_layout_version(seq_dir, seq_name)
+    layout = _layout_exports(_content_path(seq_dir, seq_name, version))
+    caches = _selected_caches(seq_dir, table, layout, version)
+    _warn_unknown_shots(paths["shots_dir"], table)
+
+    prim_names: Dict[str, str] = {}
+    for prim_path, by_shot in caches.items():
+        layout_layer = Sdf.Layer.FindOrOpen(layout[prim_path])
+        if layout_layer is None:
+            raise ValueError(f"layout export for '{prim_path}' is missing: {layout[prim_path]}")
+        prim_names[prim_path] = layout_layer.defaultPrim
+        _check_caches(table, Sdf.Path(prim_path).name, by_shot, prim_names[prim_path])
+
+    target = paths["animation"]
+    tmp = target + ".tmp.usda"
+    layer = _layer(tmp, clear=True)
+    stage = Usd.Stage.Open(layer)
+    # Up axis and scale too, as `_write_contribution_layer` gave this layer.
+    _apply(stage, ShotSettings(start=table.start, end=table.end, fps=table.fps))
+    stage.OverridePrim(ROOT_PATH)
+
+    os.makedirs(paths["clips_dir"], exist_ok=True)
+    # Counted over the whole layout, not just the cached assets, so a
+    # manifest keeps its name when a same-named asset elsewhere gains a cache.
+    shared = Counter(Sdf.Path(p).name for p in layout)
+    for prim_path, by_shot in caches.items():
+        path = Sdf.Path(prim_path)
+        name, layout_path = path.name, layout[prim_path]
+        clip_prim = "/" + prim_names[prim_path]
+        slots = build_slots(table, by_shot, layout_path)
+
+        stem = name if shared[name] == 1 else f"{path.GetParentPath().name}_{name}"
+        manifest = os.path.join(paths["clips_dir"], f"{stem}.manifest.usda")
+        for message in write_clip_manifest(manifest, slots, clip_prim, layout_path):
+            warn(f"{name}: {message}")
+
+        clips = Usd.ClipsAPI(stage.OverridePrim(prim_path))
+        # One asset path per slot, the layout export repeated: clip index == slot index.
+        clips.SetClipAssetPaths(
+            Sdf.AssetPathArray([Sdf.AssetPath(_as_asset_path(slot.asset_path, seq_dir))
+                                for slot in slots]), "default")
+        clips.SetClipPrimPath(clip_prim, "default")
+        clips.SetClipActive(Vt.Vec2dArray([Gf.Vec2d(*a) for a in clip_active(slots)]), "default")
+        clips.SetClipTimes(Vt.Vec2dArray([Gf.Vec2d(*t) for t in clip_times(slots)]), "default")
+        clips.SetClipManifestAssetPath(Sdf.AssetPath(_as_asset_path(manifest, seq_dir)), "default")
+
+    layer.Save()
+    os.replace(tmp, target)
+    existing = Sdf.Layer.Find(target)
+    if existing:
+        # Forced: a rebuild within the file system's timestamp resolution
+        # would otherwise look unchanged and be skipped.
+        existing.Reload(force=True)
+    return target
 
 
 # --- public API -----------------------------------------------------------
@@ -332,6 +550,8 @@ def scaffold_sequence(
     the table leaves the sequence as it was rather than half-rebuilt.
 
     `version=None` takes the next unused layout version, as in scaffold_shot.
+    The animation aggregator is rebuilt last, against the new version and
+    table, so a moved cut moves every cache with it.
     Returns the root layer path.
     """
     table = _load_table(shot_table)
@@ -361,6 +581,7 @@ def scaffold_sequence(
                 settings)
     _write_shots(seq_dir, seq_name, table, content)
     write_shot_table(paths["table"], table)
+    rebuild_sequence_animation(seq_dir, seq_name)
 
     print(f"Scaffolded sequence '{seq_name}' {version} with {len(assets)} asset(s) "
           f"and {len(table.shots)} shot(s): {paths['root']}")
