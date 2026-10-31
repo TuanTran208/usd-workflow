@@ -19,11 +19,15 @@ layout export holds the whole sequence timeline, so its frame at the slot
 start is the slot start itself. That offset, `local_start`, is the only thing
 `clip_times` needs to know.
 
-This module never imports pxr or Maya; the pxr part is added next to it later.
+The slot math above never touches pxr. The one pxr piece, the clip manifest,
+sits at the bottom of the module, and nothing here imports Maya.
 """
 
+import os
 from dataclasses import dataclass
 from typing import List, Mapping, Sequence, Tuple
+
+from pxr import Sdf, Usd
 
 from .shot_table import ShotTable
 
@@ -91,3 +95,62 @@ def clip_times(slots: Sequence[ClipSlot]) -> List[Tuple[float, float]]:
         times.append((float(slot.start), float(slot.local_start)))
         times.append((float(after_end), float(slot.local_start + after_end - slot.start)))
     return times
+
+
+def _attribute_paths(layer: Sdf.Layer, prim_path: str) -> List[Sdf.Path]:
+    """Every attribute path at or below `prim_path` in `layer`, in sorted order."""
+    paths: List[Sdf.Path] = []
+
+    def keep(path: Sdf.Path) -> None:
+        if path.IsPropertyPath():
+            paths.append(path)
+
+    layer.Traverse(Sdf.Path(prim_path), keep)
+    return sorted(paths)
+
+
+def write_clip_manifest(path: str, slots: Sequence[ClipSlot], prim_path: str, layout_path: str) -> List[str]:
+    """Write the clip manifest for one asset's clips; return what it cannot cover.
+
+    An attribute listed in the manifest composes only from the active clip: if
+    that clip has no samples for it and the manifest has no default, the value
+    is None, and the payload underneath is never consulted. Coverage is
+    therefore handled in two measures:
+
+      * an attribute the layout export holds as a plain default (no samples)
+        gets that default in the manifest, so it keeps its posed value in every
+        slot whose file does not sample it;
+      * whatever is still uncovered is returned, one string per attribute and
+        slot file, for the caller to report — nothing is guessed for it.
+
+    The manifest is written to `<path>.tmp` and moved into place, so a reader
+    never sees half a file, and any layer already open at `path` is reloaded
+    so a stage holding it picks up the new content.
+    """
+    slot_files = list(dict.fromkeys(slot.asset_path for slot in slots))
+    slot_layers = [Sdf.Layer.FindOrOpen(file) for file in slot_files]
+    manifest = Usd.ClipsAPI.GenerateClipManifestFromLayers(slot_layers, Sdf.Path(prim_path))
+    attribute_paths = _attribute_paths(manifest, prim_path)
+
+    layout_layer = Sdf.Layer.FindOrOpen(layout_path)
+    for attr_path in attribute_paths:
+        layout_spec = layout_layer.GetAttributeAtPath(attr_path)
+        if (layout_spec is not None and layout_spec.default is not None
+                and not layout_layer.ListTimeSamplesForPath(attr_path)):
+            manifest.GetAttributeAtPath(attr_path).default = layout_spec.default
+
+    warnings: List[str] = []
+    for attr_path in attribute_paths:
+        if manifest.GetAttributeAtPath(attr_path).default is not None:
+            continue
+        for file, layer in zip(slot_files, slot_layers):
+            if not layer.ListTimeSamplesForPath(attr_path):
+                warnings.append(f"{attr_path} has no samples in {os.path.basename(file)}")
+
+    tmp = path + ".tmp"
+    manifest.Export(tmp)
+    os.replace(tmp, path)
+    existing = Sdf.Layer.Find(path)
+    if existing:
+        existing.Reload()
+    return warnings
