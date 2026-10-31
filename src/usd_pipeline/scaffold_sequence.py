@@ -59,9 +59,10 @@ from .shot_table import (
 SEQUENCE_CAMERA = "SequenceCamera"
 CAMERA_SCOPE = f"{ROOT_PATH}/Camera"
 
-# The lens, as opposed to the transform. Copied only where the source camera
-# authored a value: a fallback copied as a time sample would pin a value the
-# export never chose.
+# The lens, as opposed to the transform. An attribute no shot camera authors
+# is left off, so SequenceCamera keeps the schema fallback without pinning it.
+# One that any camera authors is written for every shot, so the cut also cuts
+# the lens rather than holding the previous shot's value.
 LENS_ATTRIBUTES = ("focalLength", "horizontalAperture", "verticalAperture",
                    "horizontalApertureOffset", "verticalApertureOffset", "clippingRange")
 
@@ -148,20 +149,30 @@ def bake_sequence_camera(
     whatever parenting the export carried is flattened rather than having to
     be reproduced. Baked into the content file because a version is a
     snapshot: v001's camera should not move when v002 is published.
+
+    A lens attribute is decided across all the shots, not per shot. Were one
+    camera's unauthored focalLength simply skipped, the previous shot's last
+    sample would hold straight through it; instead that shot writes the value
+    its camera actually has, the schema fallback.
     """
     stage = Usd.Stage.Open(content_path, load=Usd.Stage.LoadNone)
     cam = UsdGeom.Camera.Define(stage, f"{CAMERA_SCOPE}/{SEQUENCE_CAMERA}")
     op = cam.AddTransformOp()
 
-    for shot in table.shots:
-        _src_stage, source = _source_camera(shot, assets)  # keeps `source` alive
+    # The stages stay in the list: a prim expires with the stage that opened it.
+    sources = [(shot, *_source_camera(shot, assets)) for shot in table.shots]
+    lens = [name for name in LENS_ATTRIBUTES
+            if any(source.GetPrim().GetAttribute(name).HasAuthoredValue()
+                   for _shot, _stage, source in sources)]
+
+    for shot, _stage, source in sources:
         source_xf = UsdGeom.Xformable(source.GetPrim())
-        lens = [(name, source.GetPrim().GetAttribute(name)) for name in LENS_ATTRIBUTES]
-        lens = [(name, attr) for name, attr in lens if attr.HasAuthoredValue()]
+        attrs = [(cam.GetPrim().GetAttribute(name), source.GetPrim().GetAttribute(name))
+                 for name in lens]
         for f in range(shot.seq_start, shot.seq_end + 1):
             op.Set(source_xf.ComputeLocalToWorldTransform(Usd.TimeCode(f)), f)
-            for name, attr in lens:
-                cam.GetPrim().GetAttribute(name).Set(attr.Get(f), f)
+            for target, attr in attrs:
+                target.Set(attr.Get(f), f)
 
     stage.GetRootLayer().Save()
 

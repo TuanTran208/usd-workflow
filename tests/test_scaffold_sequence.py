@@ -26,21 +26,28 @@ from src.usd_pipeline.shot_table import (
 
 # --- helpers --------------------------------------------------------------
 
-def _fresh_stage(path):
+def _fresh_stage(path, fps):
     """An empty stage at `path`, rewritten if a previous call left one there.
 
     `CreateNew` refuses a layer the registry already holds, and the
     re-scaffold tests write the same exports twice.
+
+    The fps is authored because an unauthored one reads as 24, and a 24 fps
+    payload in a 30 fps sequence composes time-scaled by 30/24: every frame
+    the tests check would read some other frame.
     """
     os.makedirs(os.path.dirname(path), exist_ok=True)
     layer = Sdf.Layer.FindOrOpen(path) or Sdf.Layer.CreateNew(path)
     layer.Clear()
-    return Usd.Stage.Open(layer)
+    stage = Usd.Stage.Open(layer)
+    stage.SetTimeCodesPerSecond(fps)
+    stage.SetFramesPerSecond(fps)
+    return stage
 
 
-def _write_animated(path, root, frames, value):
+def _write_animated(path, root, frames, value, fps=30.0):
     """`/<root>` Xform, translate.x = value(f) for f in frames, defaultPrim set."""
-    stage = _fresh_stage(path)
+    stage = _fresh_stage(path, fps)
     xform = UsdGeom.Xform.Define(stage, f"/{root}")
     op = xform.AddTranslateOp()
     for f in frames:
@@ -50,15 +57,19 @@ def _write_animated(path, root, frames, value):
     return path
 
 
-def _write_camera_export(path, root, frames, focal):
-    """`/<root>` Xform with child `def Camera "ExportCam"`; translate.x = f and focalLength = focal(f) per frame."""
-    stage = _fresh_stage(path)
+def _write_camera_export(path, root, frames, focal, fps=30.0):
+    """`/<root>` Xform with child `def Camera "ExportCam"`; translate.x = f and focalLength = focal(f) per frame.
+
+    `focal=None` leaves focalLength unauthored, as an export that never keyed the lens would.
+    """
+    stage = _fresh_stage(path, fps)
     xform = UsdGeom.Xform.Define(stage, f"/{root}")
     op = xform.AddTranslateOp()
     cam = UsdGeom.Camera.Define(stage, f"/{root}/ExportCam")
     for f in frames:
         op.Set((float(f), 0.0, 0.0), f)
-        cam.GetFocalLengthAttr().Set(float(focal(f)), f)
+        if focal is not None:
+            cam.GetFocalLengthAttr().Set(float(focal(f)), f)
     stage.SetDefaultPrim(xform.GetPrim())
     stage.GetRootLayer().Save()
     return path
@@ -122,6 +133,18 @@ def test_sequence_root_sublayers_strongest_first_and_spans_the_table(tmp_path):
     assert (layer.startTimeCode, layer.endTimeCode, layer.defaultPrim) == (1001, 1120, "World")
 
 
+def test_the_layout_composes_untimescaled_on_the_sequence_timeline(tmp_path):
+    """The exports and the sequence agree on fps, so frame 1060 reads frame 1060.
+
+    An export left at the 24 fps default would compose scaled by 30/24 and
+    land the character somewhere else entirely.
+    """
+    seq_dir, root, _ = _sequence(tmp_path)
+    stage = Usd.Stage.Open(root)  # an attribute expires with the stage that opened it
+    attr = stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate")
+    assert attr.Get(1060)[0] == 1060.0
+
+
 def test_the_table_is_copied_beside_the_sequence(tmp_path):
     seq_dir, _, _ = _sequence(tmp_path)
     assert read_shot_table(os.path.join(seq_dir, "SEQ010_manifest.yaml")).shots[1].name == "shot020"
@@ -137,6 +160,23 @@ def test_sequence_camera_cuts_between_shot_cameras(tmp_path):
     assert cam.GetFocalLengthAttr().Get(1051) == 50.0
     xf = UsdGeom.Xformable(cam.GetPrim())
     assert xf.ComputeLocalToWorldTransform(Usd.TimeCode(1060)).ExtractTranslation()[0] == 1060.0
+
+
+def test_a_lens_value_one_camera_leaves_unauthored_does_not_carry_over_from_the_last_shot(tmp_path):
+    """CamB never authors focalLength, so shot020 shows the schema fallback (50), not CamA's 35."""
+    tmp = str(tmp_path)
+    frames = range(1001, 1121)
+    export_dir = os.path.join(tmp, "layout_export")
+    baron = _write_animated(os.path.join(export_dir, "Baron.usda"), "Baron", frames, lambda f: f)
+    cam_a = _write_camera_export(os.path.join(export_dir, "CamA.usda"), "CamA", frames, lambda f: 35.0)
+    cam_b = _write_camera_export(os.path.join(export_dir, "CamB.usda"), "CamB", frames, None)
+    manifest = _layout_manifest(tmp, [("Baron", "Character", baron),
+                                      ("CamA", "Camera", cam_a), ("CamB", "Camera", cam_b)])
+    root = scaffold_sequence(os.path.join(tmp, "SEQ010"), "SEQ010", _table(), manifest)
+    stage = Usd.Stage.Open(root)
+    cam = UsdGeom.Camera(stage.GetPrimAtPath("/World/Camera/SequenceCamera"))
+    assert cam.GetFocalLengthAttr().Get(1010) == 35.0
+    assert cam.GetFocalLengthAttr().Get(1060) == 50.0
 
 
 def test_a_shot_camera_missing_from_the_layout_is_an_error(tmp_path):
