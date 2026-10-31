@@ -15,8 +15,19 @@ import pytest
 import yaml
 from pxr import Sdf, Usd, UsdGeom
 
-from src.usd_pipeline.scaffold_sequence import rebuild_sequence_animation, scaffold_sequence
-from src.usd_pipeline.scaffold_shot import ShotAsset, scaffold_shot, sequence_for_shot
+from src.usd_pipeline.scaffold_sequence import (
+    rebuild_sequence_animation,
+    scaffold_sequence,
+    shot_dir_for,
+)
+from src.usd_pipeline.scaffold_shot import (
+    ShotAsset,
+    add_animation,
+    scaffold_shot,
+    sequence_for_shot,
+    set_layout_version,
+    set_representation,
+)
 from src.usd_pipeline.shot_table import (
     SequenceWarning,
     ShotEntry,
@@ -120,14 +131,13 @@ def _sequence(tmp, table=None, fps_in_manifest=30.0, extra_assets=()):
 
 def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Characters"):
     """Writes a cache at <seq_dir>/../anim/<shot>_<name>.usda with root prim `root or name`,
-    then attaches it to the shot (Task 7: hand-authored Anim_v001; Task 8: via add_animation).
+    then attaches it to the shot with `add_animation`, which rebuilds the aggregator.
 
     The cache's start/end time codes are authored from `frames`, as an exporter
     would: the aggregator reads a cache's length from that metadata.
 
-    The animation layer is authored the way `add_animation` authors it: an
-    `over` on the asset prim, `Anim_v001` added to the `Representation`
-    variant set and selected, the cache payloaded inside it by relative path.
+    Because `add_animation` rebuilds, a test expecting the rebuild's warning or
+    error wraps this call rather than a separate rebuild.
     Returns the cache path."""
     frames = list(frames)
     cache = os.path.join(os.path.dirname(seq_dir), "anim", f"{shot}_{name}.usda")
@@ -135,17 +145,7 @@ def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Chara
     cache_layer = Sdf.Layer.FindOrOpen(cache)
     cache_layer.startTimeCode, cache_layer.endTimeCode = min(frames), max(frames)
     cache_layer.Save()
-
-    anim = os.path.join(seq_dir, "shots", shot, f"{shot}_animation.usda")
-    stage = Usd.Stage.Open(anim)
-    prim = stage.OverridePrim(f"/World/{category}/{name}")
-    variants = prim.GetVariantSets().AddVariantSet("Representation")
-    variants.AddVariant("Anim_v001")
-    variants.SetVariantSelection("Anim_v001")
-    with variants.GetVariantEditContext():
-        relative = os.path.relpath(cache, os.path.dirname(anim)).replace("\\", "/")
-        prim.GetPayloads().AddPayload(relative)
-    stage.GetRootLayer().Save()
+    add_animation(shot_dir_for(seq_dir, shot), shot, animations=[ShotAsset(name, cache, category)])
     return cache
 
 
@@ -290,7 +290,6 @@ def test_sequence_for_shot_finds_the_owner_and_is_none_for_a_standalone_shot(tmp
 def test_cached_shot_shows_the_cache_and_uncached_shot_shows_blocking(tmp_path):
     seq_dir, root, _ = _sequence(tmp_path)
     _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -(f + 1))
-    rebuild_sequence_animation(seq_dir, "SEQ010")
     stage = Usd.Stage.Open(root)  # an attribute expires with the stage that opened it
     attr = stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate")
     assert attr.Get(1010)[0] == -10.0          # cache
@@ -303,10 +302,9 @@ def test_a_gap_shows_blocking(tmp_path):
     table = _table(shots=(("shot010", 1001, 1050, "CamA"), ("shot020", 1061, 1120, "CamB")))
     with pytest.warns(SequenceWarning):
         seq_dir, root, _ = _sequence(tmp_path, table=table)
-    _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -1.0)
-    _attach_cache(seq_dir, "shot020", "Baron", range(0, 60), lambda f: -2.0)
-    with pytest.warns(SequenceWarning):
-        rebuild_sequence_animation(seq_dir, "SEQ010")
+    with pytest.warns(SequenceWarning):                  # each rebuild re-reports the gap
+        _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -1.0)
+        _attach_cache(seq_dir, "shot020", "Baron", range(0, 60), lambda f: -2.0)
     stage = Usd.Stage.Open(root)
     assert stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate").Get(1055)[0] == 1055.0
 
@@ -314,8 +312,7 @@ def test_a_gap_shows_blocking(tmp_path):
 def test_aggregator_points_at_a_manifest_and_never_interpolates_missing_values(tmp_path):
     seq_dir, root, _ = _sequence(tmp_path)
     _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0)
-    path = rebuild_sequence_animation(seq_dir, "SEQ010")
-    layer = Sdf.Layer.FindOrOpen(path)  # a spec expires with the layer that holds it
+    layer = Sdf.Layer.FindOrOpen(os.path.join(seq_dir, "SEQ010_animation.usda"))  # a spec expires with the layer that holds it
     clips = layer.GetPrimAtPath("/World/Characters/Baron").GetInfo("clips")["default"]
     assert clips["manifestAssetPath"].path.endswith("clips/Baron.manifest.usda")
     assert "interpolateMissingClipValues" not in clips
@@ -330,30 +327,31 @@ def test_an_asset_without_any_cache_gets_no_clips(tmp_path):
 
 def test_cache_length_mismatch_warns_with_both_counts(tmp_path):
     seq_dir, _, _ = _sequence(tmp_path)
-    _attach_cache(seq_dir, "shot010", "Baron", range(0, 70), lambda f: 0.0)
     with pytest.warns(SequenceWarning, match="shot010.*Baron.*70 frames.*50 frames"):
-        rebuild_sequence_animation(seq_dir, "SEQ010")
+        _attach_cache(seq_dir, "shot010", "Baron", range(0, 70), lambda f: 0.0)
 
 
 def test_cache_not_starting_at_zero_warns(tmp_path):
     seq_dir, _, _ = _sequence(tmp_path)
-    _attach_cache(seq_dir, "shot010", "Baron", range(1, 51), lambda f: 0.0)
     with pytest.warns(SequenceWarning, match="shot010.*Baron.*starts at 1"):
-        rebuild_sequence_animation(seq_dir, "SEQ010")
+        _attach_cache(seq_dir, "shot010", "Baron", range(1, 51), lambda f: 0.0)
 
 
 def test_cache_with_a_different_default_prim_is_an_error(tmp_path):
     seq_dir, _, _ = _sequence(tmp_path)
-    _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0, root="Baron_rig")
     with pytest.raises(ValueError, match="shot010.*Baron.*Baron_rig"):
-        rebuild_sequence_animation(seq_dir, "SEQ010")
+        _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0, root="Baron_rig")
 
 
 def test_a_cache_for_an_asset_the_layout_dropped_warns_and_is_skipped(tmp_path):
-    seq_dir, _, _ = _sequence(tmp_path)
-    _attach_cache(seq_dir, "shot010", "Crate", range(0, 50), lambda f: 0.0)   # no Crate in layout
+    """add_animation refuses a name the layout lacks, so the cache goes on while
+    v001 has Crate, and v002 is then published without it."""
+    crate = _write_animated(str(tmp_path / "Crate.usda"), "Crate", range(1001, 1121), lambda f: 0.0)
+    seq_dir, _, _ = _sequence(tmp_path, extra_assets=[("Crate", "Character", crate)])
+    _attach_cache(seq_dir, "shot010", "Crate", range(0, 50), lambda f: 0.0)
     with pytest.warns(SequenceWarning, match="shot010.*Crate"):
-        path = rebuild_sequence_animation(seq_dir, "SEQ010")
+        _sequence(tmp_path)                                   # v002: no Crate in layout
+    path = os.path.join(seq_dir, "SEQ010_animation.usda")
     assert Sdf.Layer.FindOrOpen(path).GetPrimAtPath("/World/Characters/Crate") is None
 
 
@@ -361,6 +359,51 @@ def test_rebuild_is_atomic_and_reloads_an_open_layer(tmp_path):
     seq_dir, root, _ = _sequence(tmp_path)
     stage = Usd.Stage.Open(root)                      # holds the aggregator open
     _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -1.0)
-    rebuild_sequence_animation(seq_dir, "SEQ010")
     assert stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate").Get(1010)[0] == -1.0
     assert not [p for p in os.listdir(seq_dir) if p.endswith(".tmp.usda")]
+
+
+# --- shot edits rebuild their sequence ------------------------------------
+
+def test_add_animation_on_a_sequence_shot_rebuilds_the_aggregator_and_leaves_the_shot_range_alone(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    cache = _write_animated(str(tmp_path / "anim" / "Baron.usda"), "Baron", range(0, 50), lambda f: -1.0)
+    cache_layer = Sdf.Layer.FindOrOpen(cache)          # the range an exporter would author
+    cache_layer.startTimeCode, cache_layer.endTimeCode = 0, 49
+    cache_layer.Save()
+    manifest = str(tmp_path / "anim" / "export_manifest.yaml")
+    with open(manifest, "w", encoding="utf-8") as handle:
+        yaml.safe_dump({"pipeline_step": "animation", "frame_range": [0.0, 49.0], "fps": 30.0,
+                        "assets": [{"namespace": "Baron", "asset_type": "Character", "path": cache}]},
+                       handle)
+    shot_dir = os.path.join(seq_dir, "shots", "shot010")
+    add_animation(shot_dir, "shot010", manifest=manifest)
+    stage = Usd.Stage.Open(root)  # an attribute expires with the stage that opened it
+    assert stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate").Get(1010)[0] == -1.0
+    assert Sdf.Layer.FindOrOpen(os.path.join(shot_dir, "shot010.usda")).endTimeCode == 49
+
+
+def test_add_animation_checks_names_against_the_sequence_layout(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    cache = _write_animated(str(tmp_path / "c.usda"), "Crate", range(0, 50), lambda f: 0.0)
+    with pytest.raises(ValueError, match="Crate.*Baron"):
+        add_animation(os.path.join(seq_dir, "shots", "shot010"), "shot010",
+                      animations=[ShotAsset("Crate", cache, "Props")])
+
+
+def test_switching_back_to_layout_drops_the_cache_slot(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -1.0)
+    set_representation(os.path.join(seq_dir, "shots", "shot010"), "shot010", "Baron", "Layout")
+    stage = Usd.Stage.Open(root)  # an attribute expires with the stage that opened it
+    assert stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate").Get(1010)[0] == 1010.0
+
+
+def test_switching_layout_version_rebuilds_and_warns_about_an_orphaned_cache(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)                     # v001: Baron only
+    crate = _write_animated(str(tmp_path / "Crate.usda"), "Crate", range(1001, 1121), lambda f: 0.0)
+    _sequence(tmp_path, extra_assets=[("Crate", "Prop", crate)])   # v002: Baron + Crate, selected
+    _attach_cache(seq_dir, "shot010", "Crate", range(0, 50), lambda f: -1.0, category="Props")
+    with pytest.warns(SequenceWarning, match="shot010.*Crate"):
+        set_layout_version(seq_dir, "SEQ010", "v001")
+    assert Sdf.Layer.FindOrOpen(os.path.join(seq_dir, "SEQ010_animation.usda")).GetPrimAtPath("/World/Props/Crate") is None

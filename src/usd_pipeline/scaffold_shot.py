@@ -586,6 +586,13 @@ def add_animation(
     A manifest carrying a frame range also updates the root layer, which is the
     only layer whose time codes reach the composed stage.
 
+    A shot inside a sequence differs in three ways. Names are checked against
+    the sequence's selected layout version, which is the layout the shot
+    composes. The root's range is left alone, because the shot table owns it;
+    a cache of the wrong length is reported by the rebuild instead. And the
+    sequence's animation aggregator is rebuilt afterwards, so the new cache
+    reaches the sequence timeline straight away.
+
     Returns the animation layer path.
     """
     animations = list(animations)
@@ -603,7 +610,8 @@ def add_animation(
 
     # Every name is resolved against the layout before anything is written: a
     # half-written layer after a typo in asset three is worse than no layer.
-    layout = _layout_prims(shot_dir, shot_name)
+    owner = sequence_for_shot(shot_dir, shot_name)
+    layout = _layout_prims(*(owner or (shot_dir, shot_name)))
     targets = [(_prim_path_for(asset, layout, shot_name), asset)
                for asset in animations]
 
@@ -627,7 +635,11 @@ def add_animation(
 
     stage.GetRootLayer().Save()
 
-    if settings and (settings.start or settings.end):
+    if owner:
+        # Imported here: scaffold_sequence imports this module at load time.
+        from .scaffold_sequence import rebuild_sequence_animation
+        rebuild_sequence_animation(*owner)
+    elif settings and (settings.start or settings.end):
         _set_root_time(paths["root"], settings)
 
     print(f"Added animation for {len(targets)} asset(s) to {paths['animation']}")
@@ -664,11 +676,16 @@ def set_representation(
     authored in the animation layer because that is the strongest layer holding
     this variant set — `Layout` there switches the asset back to its layout
     payload without touching the layout layer.
+
+    For a shot inside a sequence the name is checked against the sequence's
+    layout, and the sequence's animation aggregator is rebuilt afterwards, so
+    switching to `Layout` puts the blocking back on the sequence timeline too.
     """
     paths = _paths(shot_dir, shot_name)
+    owner = sequence_for_shot(shot_dir, shot_name)
     prim_path = _prim_path_for(
         ShotAsset(asset_name, "", ""),
-        _layout_prims(shot_dir, shot_name),
+        _layout_prims(*(owner or (shot_dir, shot_name))),
         shot_name,
     )
 
@@ -686,6 +703,11 @@ def set_representation(
     prim.GetVariantSets().AddVariantSet(REPRESENTATION_SET).SetVariantSelection(wanted)
     stage.GetRootLayer().Save()
     print(f"{prim_path} is now {wanted}")
+
+    if owner:
+        # Imported here: scaffold_sequence imports this module at load time.
+        from .scaffold_sequence import rebuild_sequence_animation
+        rebuild_sequence_animation(*owner)
 
 
 def sequence_for_shot(shot_dir: str, shot_name: str) -> Optional[Tuple[str, str]]:
@@ -720,6 +742,11 @@ def set_layout_version(shot_dir: str, shot_name: str, version: str) -> None:
     The same thing the artist does from the variant dropdown, for a tool or a
     batch. Refuses an unknown version rather than authoring a selection that
     resolves to nothing.
+
+    Works on a sequence too, `set_layout_version(seq_dir, seq_name, v)`: a
+    directory holding a shot table is a sequence, and its animation aggregator
+    is rebuilt against the new version, so a cache for an asset that version
+    lacks is reported and dropped rather than clipped onto nothing.
     """
     path = _paths(shot_dir, shot_name)["layout"]
     stage = Usd.Stage.Open(path)
@@ -733,3 +760,9 @@ def set_layout_version(shot_dir: str, shot_name: str, version: str) -> None:
     variants.SetVariantSelection(version)
     stage.GetRootLayer().Save()
     print(f"'{shot_name}' layout is now {version}")
+
+    # Imported here: scaffold_sequence imports this module at load time.
+    from .scaffold_sequence import rebuild_sequence_animation
+    from .shot_table import shot_table_path
+    if os.path.exists(shot_table_path(shot_dir, shot_name)):
+        rebuild_sequence_animation(shot_dir, shot_name)
