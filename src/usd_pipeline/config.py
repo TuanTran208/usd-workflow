@@ -187,7 +187,14 @@ class AssetTypeConfig:
 
 @dataclass
 class PipelineStepConfig:
+    """Flag overrides for one pipeline step, plus which asset types it exports.
+
+    `asset_types` is an allowlist: None means the step exports every type. A
+    step lists types when another layer owns the rest, e.g. the animation step
+    must not re-export the camera or set that the layout layer already owns.
+    """
     overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    asset_types: Optional[List[str]] = None
 
 
 def _default_sections() -> Dict[str, Any]:
@@ -229,6 +236,17 @@ def _validate_overrides(overrides: Any, where: str) -> Dict[str, Dict[str, Any]]
                     f"Known flags: {', '.join(sorted(known))}"
                 )
     return overrides
+
+
+def _step_to_dict(step: PipelineStepConfig) -> Dict[str, Any]:
+    """Serialize a step, writing the allowlist only when one is set.
+
+    Omitting it keeps "every type" (None) distinct from an empty allowlist.
+    """
+    data: Dict[str, Any] = {"overrides": step.overrides}
+    if step.asset_types is not None:
+        data["asset_types"] = list(step.asset_types)
+    return data
 
 
 def _flatten(overrides: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -281,6 +299,11 @@ class USDExportConfig:
             raise ConfigError(
                 f"Unknown pipeline step '{name}'. Configured steps: {known}"
             ) from None
+
+    def step_exports(self, pipeline_step: str, asset_type: str) -> bool:
+        """True when `pipeline_step` exports assets of `asset_type`."""
+        types = self._pipeline_step(pipeline_step).asset_types
+        return types is None or asset_type in types
 
     # --- resolution ---
 
@@ -339,7 +362,7 @@ class USDExportConfig:
             "fallback_asset_type": self.fallback_asset_type,
             "defaults": {name: asdict(inst) for name, inst in self.defaults.items()},
             "pipeline_steps": {
-                name: {"overrides": cfg.overrides}
+                name: _step_to_dict(cfg)
                 for name, cfg in self.pipeline_steps.items()
             },
             "asset_types": {
@@ -397,11 +420,28 @@ class USDExportConfig:
 
         pipeline_steps = {}
         for name, raw in (data.get("pipeline_steps") or {}).items():
-            raw = raw or {}
+            raw = _validate_keys(
+                raw or {}, ("overrides", "asset_types"), f"pipeline_steps.{name}"
+            )
+            allowed_types = raw.get("asset_types")
+            if allowed_types is not None:
+                if not isinstance(allowed_types, list):
+                    raise ConfigError(
+                        f"pipeline_steps.{name}.asset_types: expected a list of asset types"
+                    )
+                # A typo here would silently skip a type's export, so fail on load.
+                for type_name in allowed_types:
+                    if type_name not in asset_types:
+                        raise ConfigError(
+                            f"pipeline_steps.{name}.asset_types: unknown asset type "
+                            f"'{type_name}'. Configured asset types: "
+                            f"{', '.join(asset_types) or '<none>'}"
+                        )
             pipeline_steps[name] = PipelineStepConfig(
                 overrides=_validate_overrides(
                     raw.get("overrides") or {}, f"pipeline_steps.{name}.overrides"
-                )
+                ),
+                asset_types=None if allowed_types is None else list(allowed_types),
             )
 
         return cls(

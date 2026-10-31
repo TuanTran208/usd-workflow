@@ -83,6 +83,12 @@ asset_types:
         exportSkels: auto
         exportSkin: auto
         exportBlendShapes: 0
+      animation:
+        # Sample every frame. The layout export and the animation cache are
+        # the two clips of one USD Value Clips set, so they must cover the
+        # same attributes; a static-single-sample layout export would drop
+        # attributes the cache still animates.
+        staticSingleSample: 0
 
   Environment:
     match:
@@ -98,7 +104,11 @@ asset_types:
     match:
       path_contains: ["/props/"]
       group_contains: [PRP]
-    overrides: {}
+    overrides:
+      animation:
+        # Same clip-coverage reason as Character: layout export and cache
+        # must sample the same attributes.
+        staticSingleSample: 0
   Camera:
     match:
       path_contains: ["/Misc/","/Camera/"]
@@ -111,10 +121,15 @@ pipeline_steps:
   layout:
     overrides:
       animation:
-        animation: 0
+        # LO's blocking and camera motion must reach USD. Camera and
+        # Environment inherit staticSingleSample: 1 from here.
+        animation: 1
         staticSingleSample: 1
 
   animation:
+    # Camera and Environment are owned by the layout layer, so the animation
+    # step never exports (and so never overrides) them.
+    asset_types: [Character, Prop]
     overrides:
       animation:
         animation: 1
