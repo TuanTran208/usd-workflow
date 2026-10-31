@@ -314,7 +314,7 @@ def test_manifest_lists_sampled_attributes_and_defaults_the_static_ones(tmp_path
     slots = [ClipSlot(1001, 1050, cache, 0, "cache"), ClipSlot(1051, 1120, layout, 1051, "layout")]
     warnings = write_clip_manifest(str(tmp_path / "Baron.manifest.usda"), slots, "/Baron", layout)
     manifest = Sdf.Layer.FindOrOpen(str(tmp_path / "Baron.manifest.usda"))
-    assert manifest.GetAttributeAtPath("/Baron.height").default == 1.8
+    assert manifest.GetAttributeAtPath("/Baron.height").default == pytest.approx(1.8)  # float32
     assert warnings == []
 
 def test_an_attribute_uncovered_in_a_slot_is_reported(tmp_path):
@@ -327,7 +327,10 @@ def test_an_attribute_uncovered_in_a_slot_is_reported(tmp_path):
     layout = _asset(str(tmp_path / "layout.usda"), range(1001, 1121))   # no `wiggle` at all
     slots = [ClipSlot(1001, 1050, cache, 0, "cache"), ClipSlot(1051, 1120, layout, 1051, "layout")]
     warnings = write_clip_manifest(str(tmp_path / "m.usda"), slots, "/Baron", layout)
-    assert warnings == ["/Baron.wiggle has no samples in layout.usda"]
+    # The cache has no `height` either, and the layout samples it, so measure 3
+    # reports that too (sorted attribute order, then slot-file order).
+    assert warnings == ["/Baron.height has no samples in cache.usda",
+                        "/Baron.wiggle has no samples in layout.usda"]
 ```
 
 - [ ] **Step 2: Run, confirm failure**
