@@ -13,6 +13,19 @@ lives here and every shot borrows it. On disk:
     clips/                 per-asset clip manifests (the aggregator's)
     shots/<shot>/          one shot each, which sublayers <seq>_layout.usda
 
+A shot inside a sequence is the shot scaffold's four layers with two changes:
+
+    shots/<shot>/<shot>.usda   subLayers = [lighting, animation, layout,
+                                            ../../<seq>_layout.usda  (offset -seq_start)]
+    shots/<shot>/<shot>_layout.usda   not a selector: deactivates every camera
+                                      but the shot's own
+
+The shot borrows the sequence layout rather than owning one, so a layout
+publish reaches every shot at once. The offset puts the sequence's frame
+`seq_start` at the shot's frame 0, which is where the shot's own animation
+starts; a cut moving in the table moves the offset on the next scaffold and
+nothing else.
+
 The layers are the shot scaffold's own: the same selector, the same additive
 layout versions, the same never-cleared lighting and animation layers. Only
 the time range differs, and it comes from the shot table rather than the
@@ -30,14 +43,18 @@ Like scaffold_shot, this module never imports Maya.
 import os
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
-from pxr import Tf, Usd, UsdGeom
+from pxr import Sdf, Tf, Usd, UsdGeom
 
 from .scaffold_shot import (
     ROOT_PATH,
     ShotAsset,
     ShotSettings,
+    _apply,
+    _as_asset_path,
     _content_path,
+    _layer,
     _paths,
+    _shot_prim,
     _write_contribution_layer,
     _write_layout_content,
     _write_layout_selector,
@@ -177,6 +194,111 @@ def bake_sequence_camera(
     stage.GetRootLayer().Save()
 
 
+# --- shots inside the sequence --------------------------------------------
+
+def write_shot_camera_layer(path: str, names: Sequence[str], own_camera: str) -> None:
+    """The shot's `<shot>_layout.usda`: every camera but its own, deactivated.
+
+    The sequence layout carries every shot's camera and SequenceCamera, and a
+    shot opened on its own should frame through exactly one. Deactivating
+    rather than deleting is the only option from a stronger layer, and it is
+    also what leaves the other cameras one checkbox away.
+
+    Cleared and rewritten each time: the camera list follows the layout
+    version, so last run's overs could name a camera that no longer exists.
+    """
+    stage = Usd.Stage.Open(_layer(path, clear=True))
+    _shot_prim(stage, define=False)
+    for name in names:
+        if name != own_camera:
+            stage.OverridePrim(f"{CAMERA_SCOPE}/{name}").SetActive(False)
+    stage.GetRootLayer().Save()
+
+
+def _same_file(entry: str, here: str, target: str) -> bool:
+    """Whether a sublayer entry, resolved from `here`, names `target`.
+
+    Compared as resolved paths so a re-run finds an entry however it was
+    spelled: `./../..`, a different case on Windows, or absolute.
+    """
+    def norm(path):
+        return os.path.normcase(os.path.abspath(path))
+    return norm(os.path.join(here, entry)) == norm(target)
+
+
+def write_shot_root(
+    path: str,
+    sublayers: Sequence[str],
+    sequence_layout: str,
+    shot: ShotEntry,
+    fps: float,
+) -> None:
+    """A shot root on its own timeline that borrows the sequence layout.
+
+    The time range is local, 0..`local_end`, because the shot's animation is
+    authored from frame 0. The sequence layout is sublayered last, so the
+    weakest, so anything the shot authors wins over the shared layout; its
+    layer offset of -`seq_start` maps sequence frame `seq_start` to frame 0.
+
+    Like `_write_root`, sublayers are inserted only when missing so an
+    artist's own layers survive. The offset, though, is set on every call:
+    it is derived from the table, and a moved cut must move it.
+    """
+    layer = _layer(path)
+    stage = Usd.Stage.Open(layer)
+    # Up axis and scale as well as time, as `_write_root` does: stage
+    # metadata is read from the root layer alone, not from the sublayers.
+    _apply(stage, ShotSettings(start=0, end=shot.local_end, fps=fps))
+    _shot_prim(stage)
+    layer.defaultPrim = ROOT_PATH.lstrip("/")
+
+    here = os.path.dirname(path)
+    for index, sublayer in enumerate(sublayers):
+        asset_path = _as_asset_path(sublayer, here)
+        if asset_path not in layer.subLayerPaths:
+            layer.subLayerPaths.insert(min(index, len(layer.subLayerPaths)), asset_path)
+
+    entries = list(layer.subLayerPaths)
+    found = [i for i, entry in enumerate(entries)
+             if _same_file(entry, here, sequence_layout)]
+    if found:
+        index = found[0]
+    else:
+        layer.subLayerPaths.append(_as_asset_path(sequence_layout, here))
+        index = len(entries)
+    layer.subLayerOffsets[index] = Sdf.LayerOffset(offset=-shot.seq_start)
+
+    layer.Save()
+
+
+def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) -> None:
+    """Every table shot's directory, then a warning for any the table lost.
+
+    A shot folder no longer in the table is left alone rather than deleted:
+    it may hold lighting or animation work, and a shot dropped from a cut is
+    often back in the next one.
+    """
+    paths = _sequence_paths(seq_dir, seq_name)
+    names = camera_names(content)
+    for shot in table.shots:
+        shot_paths = _paths(shot_dir_for(seq_dir, shot.name), shot.name)
+        local = ShotSettings(start=0, end=shot.local_end, fps=table.fps)
+        for key in ("animation", "lighting"):
+            _write_contribution_layer(shot_paths[key], local)
+        write_shot_camera_layer(shot_paths["layout"], names,
+                                Tf.MakeValidIdentifier(shot.camera))
+        # Index 0 is strongest; the sequence layout goes last, weakest.
+        write_shot_root(shot_paths["root"],
+                        [shot_paths["lighting"], shot_paths["animation"], shot_paths["layout"]],
+                        paths["layout"], shot, table.fps)
+
+    known = {shot.name for shot in table.shots}
+    shots_dir = paths["shots_dir"]
+    for name in sorted(os.listdir(shots_dir)):
+        if name not in known and os.path.isdir(os.path.join(shots_dir, name)):
+            warn(f"{name} is on disk but not in the shot table")
+
+
 # --- public API -----------------------------------------------------------
 
 def _load_table(shot_table: Union[str, ShotTable]) -> ShotTable:
@@ -237,6 +359,7 @@ def scaffold_sequence(
     _write_root(paths["root"],
                 [paths["lighting"], paths["animation"], paths["layout"]],
                 settings)
+    _write_shots(seq_dir, seq_name, table, content)
     write_shot_table(paths["table"], table)
 
     print(f"Scaffolded sequence '{seq_name}' {version} with {len(assets)} asset(s) "

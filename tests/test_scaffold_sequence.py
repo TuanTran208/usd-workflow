@@ -16,6 +16,7 @@ import yaml
 from pxr import Sdf, Usd, UsdGeom
 
 from src.usd_pipeline.scaffold_sequence import scaffold_sequence
+from src.usd_pipeline.scaffold_shot import ShotAsset, scaffold_shot, sequence_for_shot
 from src.usd_pipeline.shot_table import (
     SequenceWarning,
     ShotEntry,
@@ -196,3 +197,64 @@ def test_fps_mismatch_with_the_layout_manifest_warns_and_the_table_wins(tmp_path
     with pytest.warns(SequenceWarning, match="24.*30"):
         seq_dir, root, _ = _sequence(tmp_path, fps_in_manifest=24.0)
     assert Sdf.Layer.FindOrOpen(root).framesPerSecond == 30
+
+
+# --- shots inside a sequence ----------------------------------------------
+
+def test_shot_root_runs_locally_and_sublayers_the_sequence_layout_weakest_with_an_offset(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    root = os.path.join(seq_dir, "shots", "shot020", "shot020.usda")
+    layer = Sdf.Layer.FindOrOpen(root)
+    assert [os.path.basename(p) for p in layer.subLayerPaths] == [
+        "shot020_lighting.usda", "shot020_animation.usda", "shot020_layout.usda", "SEQ010_layout.usda"]
+    assert layer.subLayerOffsets[3].offset == -1051
+    assert (layer.startTimeCode, layer.endTimeCode, layer.defaultPrim) == (0, 69, "World")
+    stage = Usd.Stage.Open(root)
+    attr = stage.GetAttributeAtPath("/World/Characters/Baron.xformOp:translate")
+    assert attr.Get(0)[0] == 1051.0 and attr.Get(69)[0] == 1120.0
+
+
+def test_a_shot_sees_only_its_own_camera(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    stage = Usd.Stage.Open(os.path.join(seq_dir, "shots", "shot010", "shot010.usda"))
+    assert stage.GetPrimAtPath("/World/Camera/CamA").IsActive()
+    assert not stage.GetPrimAtPath("/World/Camera/CamB").IsActive()
+    assert not stage.GetPrimAtPath("/World/Camera/SequenceCamera").IsActive()
+
+
+def test_rescaffold_with_a_new_length_updates_offsets_and_keeps_foreign_sublayers(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    root = os.path.join(seq_dir, "shots", "shot020", "shot020.usda")
+    layer = Sdf.Layer.FindOrOpen(root)
+    layer.subLayerPaths.insert(0, "./artist_notes.usda"); layer.Save()
+    table = _table(shots=(("shot010", 1001, 1040, "CamA"), ("shot020", 1041, 1120, "CamB")))
+    _sequence(tmp_path, table=table)          # same seq_dir; layout_v002
+    layer = Sdf.Layer.FindOrOpen(root); layer.Reload()
+    assert layer.subLayerPaths[0] == "./artist_notes.usda"
+    i = [os.path.basename(p) for p in layer.subLayerPaths].index("SEQ010_layout.usda")
+    assert layer.subLayerOffsets[i].offset == -1041
+    assert layer.endTimeCode == 79
+
+
+def test_shot_lighting_and_animation_layers_survive_a_rescaffold(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    anim = os.path.join(seq_dir, "shots", "shot010", "shot010_animation.usda")
+    Sdf.Layer.FindOrOpen(anim).GetPrimAtPath("/World")  # exists
+    stage = Usd.Stage.Open(anim); stage.OverridePrim("/World/Marker"); stage.Save()
+    _sequence(tmp_path)
+    assert Sdf.Layer.FindOrOpen(anim).GetPrimAtPath("/World/Marker") is not None
+
+
+def test_a_shot_folder_not_in_the_table_warns(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    with pytest.warns(SequenceWarning, match="shot020"):
+        _sequence(tmp_path, table=_table(shots=(("shot010", 1001, 1120, "CamA"),)))
+
+
+def test_sequence_for_shot_finds_the_owner_and_is_none_for_a_standalone_shot(tmp_path):
+    seq_dir, _, baron = _sequence(tmp_path)
+    owner = sequence_for_shot(os.path.join(seq_dir, "shots", "shot010"), "shot010")
+    assert (os.path.normcase(owner[0]), owner[1]) == (os.path.normcase(seq_dir), "SEQ010")
+    standalone = os.path.join(str(tmp_path), "lone")
+    scaffold_shot(standalone, "lone", assets=[ShotAsset("Baron", baron, "Characters")])
+    assert sequence_for_shot(standalone, "lone") is None

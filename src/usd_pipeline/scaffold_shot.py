@@ -688,6 +688,32 @@ def set_representation(
     print(f"{prim_path} is now {wanted}")
 
 
+def sequence_for_shot(shot_dir: str, shot_name: str) -> Optional[Tuple[str, str]]:
+    """The sequence that owns this shot, as `(seq_dir, seq_name)`, or None.
+
+    A shot inside a sequence sublayers the sequence's `<seq>_layout.usda`; a
+    standalone shot sublayers only its own `<shot>_layout.usda`. The root
+    layer's sublayer list is therefore the ownership record, and reading it
+    keeps a shot and its sequence from disagreeing about where it belongs.
+
+    Read as an `Sdf.Layer` rather than a stage: only the root's own metadata
+    is needed, and composing the shot would load the whole layout.
+    """
+    root = _paths(shot_dir, shot_name)["root"]
+    if not os.path.exists(root):
+        return None
+    layer = Sdf.Layer.FindOrOpen(root)
+    if layer is None:
+        return None
+    suffix = "_layout.usda"
+    for entry in layer.subLayerPaths:
+        name = os.path.basename(entry)
+        if name.endswith(suffix) and name != f"{shot_name}{suffix}":
+            target = os.path.abspath(os.path.join(shot_dir, entry))
+            return os.path.dirname(target), name[: -len(suffix)]
+    return None
+
+
 def set_layout_version(shot_dir: str, shot_name: str, version: str) -> None:
     """Switch the shot to an existing layout version.
 
