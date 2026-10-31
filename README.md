@@ -65,6 +65,9 @@ for module in (config, node_selection, baking, export_maya_to_usd):
 | `add_animation(shot_dir, shot_name, ...)` | Add animation caches to a shot as `Anim_v###` variants. Runs outside Maya. |
 | `animation_versions(shot_dir, shot_name)` | The `Anim_v###` variants each asset has. |
 | `set_representation(shot_dir, shot_name, asset, variant)` | Pick an asset's arc: `Layout` or one of its `Anim_v###`. |
+| `maya_shot_table.write_shot_table(path, sequence, camera_prims=None)` | Write the sequence's shot table from the Maya master scene's shot nodes. Returns the table. |
+| `scaffold_sequence(seq_dir, seq_name, shot_table, layout_manifest)` | Build or extend a sequence from LO's layout export and the shot table. Runs outside Maya. |
+| `rebuild_sequence_animation(seq_dir, seq_name)` | Regenerate the sequence's animation aggregator from the shots' caches. Called for you, runnable alone. |
 
 ---
 
@@ -118,14 +121,41 @@ export_assets(r"D:\temp", namespaces=["Baron", "Kena"],
 Flags resolve weakest to strongest:
 
 ```
-defaults  ->  asset_types[<type>].overrides  ->  pipeline_steps[<step>].overrides
+defaults  ->  pipeline_steps[<step>].overrides  ->  asset_types[<type>].overrides
 ```
+
+The asset type is the strongest layer: it is the one that knows what the thing
+being exported actually is, so it has the last word over a step's blanket
+setting.
 
 Unknown section or flag names are **rejected when the YAML loads**, so a typo
 surfaces immediately instead of being silently dropped into the options string.
 
-Shipped pipeline steps: `layout`, `animation`, `lighting`. `animation` turns on
-`animation=1` and `eulerFilter=1`; the static steps set `staticSingleSample=1`.
+Shipped pipeline steps: `layout`, `animation`, `lighting`. `layout` and
+`animation` both turn on `animation=1`, because LO's blocking and camera motion
+have to reach USD as well as Anim's cache; `animation` adds `eulerFilter=1`.
+`layout` and `lighting` set `staticSingleSample=1`, which `animation` turns off.
+`Character` and `Prop` then set `staticSingleSample=0` themselves, and being the
+strongest layer that holds for every step: their layout export and their
+animation cache sample the same attributes, which is what lets the two stand in
+for each other as clips (see "Building the sequence"). `Camera` keeps what the
+step gives it, and `Environment` pins `animation=0` itself, so a set exports
+static whatever the step says.
+
+A pipeline step can also carry an **allowlist** of the asset types it exports:
+
+```yaml
+pipeline_steps:
+  animation:
+    asset_types: [Character, Prop]   # omit the key and the step exports every type
+    overrides: { ... }
+```
+
+`export_assets` skips any other asset with a printed note, and a skipped asset
+is neither a failure nor in the manifest. That is how Anim is kept from ever
+exporting a camera or a set, so it cannot override LO's. An empty list means
+"no types"; leaving the key out means "all". `export_asset` does not consult the
+list: naming one asset is an explicit request.
 
 ### 3. Asset type classification
 
@@ -275,22 +305,24 @@ Index 0 of `subLayers` is strongest, so a lighting note beats an animation note
 beats layout. The lighting layer is created empty and is **never** rewritten by
 a re-scaffold — it holds hand-authored work.
 
-The root layer declares `defaultPrim = "Shot"`. That is layer metadata, not
+The root layer declares `defaultPrim = "World"`. That is layer metadata, not
 composed state, so the root has to say it itself even though the layout
-sublayer defines `/Shot` — an Omniverse import has nothing to anchor on
-otherwise. A shot scaffolded before this landed is repaired by running
-`scaffold_shot` on it again; the root layer is opened rather than cleared, so
-sublayers and overrides you added by hand survive.
+sublayer defines `/World` — an Omniverse import has nothing to anchor on
+otherwise. The root prim is `/World` for a shot and for a sequence alike, because
+a shot inside a sequence sublayers the sequence's layout directly and both have
+to agree on every prim path. Running `scaffold_shot` on an existing shot
+rewrites the root's `defaultPrim`; the root layer is opened rather than
+cleared, so sublayers and overrides you added by hand survive.
 
 ### Switching versions is a dropdown, not a file edit
 
 Both version axes are variant sets, so an artist switches in the Omniverse
 property panel, usdview, or Maya.
 
-**Layout versions** live on `/Shot`:
+**Layout versions** live on `/World`:
 
 ```usda
-def Xform "Shot" (
+def Xform "World" (
     variants = { string layoutVersion = "v002" }
     prepend variantSets = "layoutVersion"
 ) {
@@ -320,8 +352,13 @@ one — and because the payload sits on the asset prim itself rather than a
 child, the prim path stays the same whichever variant is selected, which is
 what lets the animation layer override it.
 
+The asset prim is defined **without a type**. The layout is stronger than the
+payload, so an `Xform` authored here would beat the export's `SkelRoot`, and
+UsdSkel only skins beneath a `SkelRoot`: the character would compose in bind
+pose. A typeless `def` lets the payload supply the type.
+
 ```usda
-def Xform "Kena_001" (
+def "Kena_001" (
     variants = { string Representation = "Layout" }
     prepend variantSets = "Representation"
 ) {
@@ -392,11 +429,23 @@ Two things it does deliberately:
 - **A manifest's frame range goes to the root layer.** Stage time codes are
   read from the root layer alone, so writing the range into the animation
   sublayer would leave the timeline untouched. Only the time metadata is
-  written — up axis and scale stay as the scaffold set them.
+  written — up axis and scale stay as the scaffold set them. (A shot inside a
+  sequence is the exception, below.)
 
 Like the lighting layer, the animation layer is never cleared: re-scaffolding
 layout does not touch it, and adding `Anim_v002` leaves `Anim_v001` on disk and
 selectable.
+
+**A shot inside a sequence** is told apart by `sequence_for_shot(shot_dir,
+shot_name)`, which returns `(seq_dir, seq_name)` or `None`. The root layer's
+sublayer list is the record: a sequence shot sublayers the sequence's
+`<seq>_layout.usda`, a standalone one only its own. For such a shot
+`add_animation` and `set_representation` check the asset name against the
+sequence's selected layout version, then rebuild the sequence's animation
+aggregator, so the cache reaches the sequence timeline the moment it is added.
+`add_animation` also does **not** write the manifest's frame range to the shot
+root: the shot table owns the range, and a cache of the wrong length is reported
+by the rebuild instead.
 
 ### The three ways to name the assets
 
@@ -441,6 +490,278 @@ Asset types map to scopes via `CATEGORY_FOR_ASSET_TYPE`
 unlisted type is pluralised, so a new asset type in the export YAML reaches the
 shot with no code change. Every shot also gets `Camera` and `Lighting` scopes
 whether or not anything fills them.
+
+---
+
+## Building the sequence
+
+A sequence is many shots on one timeline. Layout (LO) works in a single master
+scene that holds every shot's blocking and one camera per shot, and publishes
+once for the whole sequence; Animation (Anim) works on one shot at a time, on a
+timeline that starts at frame 0. USD is where the two meet:
+
+- Open `SEQ010.usda` and scrub the whole sequence. A shot Anim has exported
+  shows Anim's cache, a shot they have not shows LO's blocking, and the camera
+  cuts from shot to shot.
+- Open `shots/shot010/shot010.usda` and see LO's set, blocking and camera on the
+  shot's own 0-based timeline, with Anim's cache on top.
+
+LO's layout is published once and is the **weakest layer of every shot and of
+the sequence**, so there is exactly one copy of it and a re-publish reaches all
+of them. `scaffold_sequence` never imports Maya, so it runs on a farm or from a
+plain Python prompt.
+
+### The layers
+
+```
+SEQ010\
+  SEQ010.usda                       root: subLayers = [lighting, animation, layout]
+                                    defaultPrim = World, time = the whole sequence
+  SEQ010_manifest.yaml              the shot table: the source of truth for timing
+  SEQ010_lighting.usda              empty, never cleared
+  SEQ010_animation.usda             GENERATED: Value Clips per asset, never hand-edited
+  SEQ010_layout.usda                layoutVersion selector, as in a shot
+  layout\
+    SEQ010_layout_v001.usda         one version: /World assets, cameras, SequenceCamera
+  clips\
+    <asset>.manifest.usda           GENERATED clip manifests
+  shots\
+    shot010\
+      shot010.usda                  root: subLayers = [lighting, animation, layout,
+                                    ..\..\SEQ010_layout.usda (offset = -seq_start)]
+                                    defaultPrim = World, time = 0 .. seq_end - seq_start
+      shot010_lighting.usda         empty, never cleared
+      shot010_animation.usda        Anim_v### variants, written by add_animation
+      shot010_layout.usda           GENERATED: deactivates the other shots' cameras
+    shot020\
+      ...
+```
+
+Index 0 of `subLayers` is strongest, so the sequence's layout sits last in both
+stacks. The offset of `-seq_start` on that last sublayer puts the sequence's
+frame 1051 at shot020's frame 0; it rides through the selector's variant payload
+into the layout content and the asset payloads, so nothing inside needs to know
+about it. Re-scaffolding rewrites the time range and the offset in place and
+leaves any sublayer an artist inserted by hand.
+
+### The shot table
+
+`SEQ010_manifest.yaml` says where each shot sits on the sequence timeline and
+which camera frames it. It is small enough to write by hand, like the export
+manifest:
+
+```yaml
+version: 1
+sequence: SEQ010
+fps: 30
+shots:
+  - name: shot010
+    seq_start: 1001
+    seq_end: 1050
+    camera: Misc_CameraPilot_Rig_MASTER
+    camera_prim: ExportCam
+  - name: shot020
+    seq_start: 1051
+    seq_end: 1120
+    camera: Misc_CameraPilot_Rig_MASTER_002
+    camera_prim: ExportCam
+```
+
+- `camera` is the camera rig's namespace, spelled as the layout export manifest
+  records that asset's `namespace`; it resolves to `/World/Camera/<camera>`.
+- `camera_prim` is the path, relative to that export's root prim, of the
+  `UsdGeomCamera` the shot looks through. A rig export can carry several camera
+  prims (a control shape and an `ExportCam`), so the table names one instead of
+  taking the first it finds.
+- Shots are sorted by `seq_start` on read. A shot that ends before it starts, or
+  two shots that overlap, raise. A gap between shots only warns, and the gap is
+  still filled so the sequence scrubs.
+- `fps` is required.
+- `scaffold_sequence` writes a copy of the table it was given to
+  `SEQ010_manifest.yaml` in the sequence directory, and that copy is what
+  `rebuild_sequence_animation` reads, so a rebuild always sees the table the
+  current layout was built from.
+
+### The Layout publish
+
+Three calls, in this order, at the end of LO's publish. The Layout team's own
+script (QC, splitting the master into per-shot `.ma`) calls them; they do not
+depend on it having set anything up.
+
+```python
+from src.usd_pipeline import maya_shot_table
+from src.usd_pipeline.export_maya_to_usd import export_assets
+from src.usd_pipeline.scaffold_sequence import scaffold_sequence
+
+# 1. Maya: the table, from the master scene's shot nodes
+table = maya_shot_table.write_shot_table(r"D:\publish\SEQ010_manifest.yaml", "SEQ010")
+
+# 2. Maya: the layout export, over the sequence range rather than Maya's playback range
+export_assets(r"D:\publish\layout", pipeline_step="layout",
+              frame_range=(table.start, table.end))
+
+# 3. pxr only: build the sequence from the two
+scaffold_sequence(r"D:\seq\SEQ010", "SEQ010",
+                  r"D:\publish\SEQ010_manifest.yaml", r"D:\publish\layout")
+```
+
+`write_shot_table` reads each `shot` node's `shotName`, `sequenceStartFrame`,
+`sequenceEndFrame` and `currentCamera`. It refuses to write when a node's scene
+time differs from its sequencer time (`startFrame`/`endFrame` against the
+sequence frames, or `scale` not 1), because every offset downstream assumes the
+two are the same, and when a shot's camera is not a referenced asset (the table
+needs its namespace). The camera prim is derived from the camera transform's DAG
+path, namespace stripped and the rig's top node dropped; pass
+`camera_prims={"shot010": "CameraRig/ExportCam"}` for a rig where that guess is
+wrong.
+
+`frame_range` is explicit because the publish script cannot be relied on to have
+set the playback range. The layout export bakes every character's joints over the
+whole sequence (baking follows the resolved `animation` flag), inside the usual
+undo chunk: slower than a static export, and it raises if Maya's undo queue is
+off.
+
+`scaffold_sequence(seq_dir, seq_name, shot_table, layout_manifest, version=None)`
+takes a table path or a `ShotTable`, and the layout export's manifest file or its
+directory. It resolves every shot's camera before it writes anything, so a typo
+in the table leaves the sequence as it was. Then it writes one layout version
+(`/World` assets and cameras, plus `SequenceCamera`), the selector, the root,
+every shot's layers, and last rebuilds the aggregator. Run it again for the next
+version, as with `scaffold_shot`. If the layout export and the table disagree on
+fps, the table wins with a warning.
+
+### The Anim side
+
+Anim opens a shot `.ma`, whose timeline starts at 0, and exports the same way
+as ever:
+
+```python
+export_assets(r"D:\publish\anim\shot010", pipeline_step="animation")
+
+from src.usd_pipeline.scaffold_sequence import shot_dir_for
+from src.usd_pipeline.scaffold_shot import add_animation
+
+add_animation(shot_dir_for(r"D:\seq\SEQ010", "shot010"), "shot010",
+              manifest=r"D:\publish\anim\shot010")
+```
+
+`shot_dir_for(seq_dir, shot_name)` is `<seq_dir>/shots/<shot_name>`. The cache is
+on the shot's local timeline and so is the shot, so there is no offset.
+`Anim_v###` versioning, `set_representation` and `animation_versions` work as
+described under "Building the shot". `add_animation` finishes by rebuilding the
+sequence aggregator, so LO's view is current as soon as Anim publishes.
+
+`rebuild_sequence_animation(seq_dir, seq_name)` is the one writer of
+`SEQ010_animation.usda`. It is called for you, but you can run it alone after
+editing the table or switching layout version from code.
+
+### What the sequence view does with the caches
+
+For every asset that has an `Anim_v###` selected in at least one shot, the
+aggregator authors a Value Clip set on the asset's prim: one slot per shot in
+table order, and one per gap. The slot of a shot with a cache plays Anim's cache;
+every other slot plays LO's own layout export at the same sequence frames. An
+asset with no cache in any shot gets no clips, and LO's blocking shows as it is.
+
+```usda
+over "World" {
+    over "Characters" {
+        over "Baron" (
+            clips = {
+                dictionary default = {
+                    asset[] assetPaths = [
+                        @./publish/anim/shot010/Baron.usd@,
+                        @./publish/layout/Baron.usd@
+                    ]
+                    string primPath = "/Baron"
+                    asset manifestAssetPath = @./clips/Baron.manifest.usda@
+                    double2[] active = [(1001, 0), (1051, 1)]
+                    double2[] times  = [(1001, 0), (1051, 50), (1051, 1051), (1121, 1121)]
+                }
+            }
+        ) { }
+    }
+}
+```
+
+Here shot010 (1001 to 1050) has a cache and shot020 (1051 to 1120) does not.
+Each slot authors two `times` entries, and consecutive slots both author one at
+the same stage time, which is how USD says "jump". That lands the cut exactly on
+the next shot's first frame, with no interpolation across it even at sub-frame
+times.
+
+**Why Value Clips and not offset sublayers.** Every shot's animation starts at 0
+and the sequence does not, and a sublayered cache holds its last value forever,
+so shot010's cache would override every later shot. A sublayer offset can move a
+cache but cannot end it. Clips are the USD feature for exactly this: a per-asset
+arc that maps stage time to clip time and switches at a boundary.
+
+**Why an uncached shot points at LO's layout export.** A clip set has no inactive
+interval. The first clip is active back to negative infinity, each runs until the
+next begins and the last runs on forever, so a shot left out of the set would be
+served by the neighbouring cache's held last frame. Pointing the slot at LO's own
+export with an identity time mapping reproduces the payload's blocking exactly.
+It is also why the layout export samples every frame for `Character` and `Prop`:
+an attribute in the clip manifest composes from the active clip alone, and the
+payload's value is not consulted when that clip has no samples for it. Where the
+layout holds an attribute only as a default, the builder copies it into the
+manifest as the default; anything still sampled in some slot files and missing
+from others is a warning. `interpolateMissingClipValues` is never set, because
+holding the neighbour's last value across the gap is exactly the frozen character
+this exists to prevent.
+
+**Why Camera and Environment never export from the animation step.** They are
+owned by the layout layer, so the step's `asset_types` allowlist is
+`[Character, Prop]` and the others are skipped with a notice. A camera change then
+reaches every shot and the sequence on the next layout publish with nothing to
+merge, and Anim can never override LO's set. The camera cannot be a clip, since
+rigs have different prim names per shot and a clip set needs one `primPath`, so
+the sequence view uses a camera baked into the layout content instead:
+`/World/Camera/SequenceCamera`. For every frame of every shot it writes the
+shot camera's world transform and lens attributes (`focalLength`, the apertures,
+`clippingRange`), so looking through it while scrubbing shows the cuts. It is
+rebaked with every layout version, so it cannot go stale. Each shot's own
+`shotNNN_layout.usda` deactivates the other shots' cameras and `SequenceCamera`,
+so Anim sees one camera.
+
+### Mismatches are reported, not smoothed over
+
+Every fallback warns with the shot, the asset and the numbers. Errors stop the
+build: a bad camera before anything is written, a bad cache before the
+aggregator and clip manifests are replaced, so the previous ones stay in place.
+
+| Situation | Action |
+|---|---|
+| Cache length differs from the shot's | warn `"<shot>: <asset> cache is N frames, shot is M frames"`. The clip still attaches from `seq_start`, so a shorter cache holds its last frame and a longer one is cut at the shot's end. |
+| Cache does not start at frame 0 | warn, naming the shot, the asset and the start frame. |
+| Shot animation layer has an asset the selected layout no longer has | warn and skip it in the aggregator. |
+| Shot animation layer selects an `Anim_v###` with no payload | warn and use the layout for that shot. |
+| Shot is in the table but has no `shots/<shot>/` | scaffolded: `scaffold_sequence` writes every table shot's layers. |
+| `shots/<shot>/` exists but the shot is not in the table | warn `"<shot> is on disk but not in the shot table"`; the files stay, and it is left out of the aggregator. |
+| Frames between two shots belong to none | warn with the frame range; the gap still plays LO's layout. |
+| Layout export fps differs from the table's | warn; the table wins. |
+| An attribute sampled in some clip files but not others | warn naming the attribute and the file without samples. |
+| Cache `defaultPrim` differs from the layout export's | error, naming both. |
+| Cache file is missing | error. |
+| Shot `camera` is not in the layout export | error. |
+| `camera_prim` is not a `UsdGeomCamera` in the camera export | error, naming the shot and the path. |
+| Two shots overlap | error when the table is read. |
+
+The warnings are `SequenceWarning`, a `UserWarning` subclass in `shot_table.py`,
+so a tool can filter or promote them without touching every other warning in the
+process:
+
+```python
+import warnings
+from src.usd_pipeline.shot_table import SequenceWarning
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always", SequenceWarning)
+    scaffold_sequence(seq_dir, "SEQ010", table_path, manifest_dir)
+for item in caught:
+    if issubclass(item.category, SequenceWarning):
+        print(item.message)
+```
 
 ---
 
@@ -503,6 +824,10 @@ src/usd_pipeline/
   baking.py               joint bake before the translator runs
   config.py               schema, validation, flag resolution, options string
   scaffold_shot.py        shot layers, layout + anim versions, switching (no Maya)
+  scaffold_sequence.py    sequence layers, shots on one timeline, SequenceCamera, aggregator (no Maya)
+  sequence_clips.py       clip slots, times/active arrays, clip manifests (no Maya)
+  shot_table.py           the shot table: model, YAML read/write, SequenceWarning (no Maya)
+  maya_shot_table.py      write the shot table from the master scene's shot nodes (Maya)
   configs/export_config.yaml
 tests/                    pytest; Maya is not importable, `cmds` is a recording fake
 ```

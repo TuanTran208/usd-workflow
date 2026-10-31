@@ -3,7 +3,7 @@
 # These are the options understood by `file -typ "USD Export"` (NOT the keyword
 # arguments of cmds.mayaUSDExport, which differ). Flags resolve weakest to
 # strongest:
-#   defaults -> asset_types[<type>].overrides -> pipeline_steps[<step>].overrides
+#   defaults -> pipeline_steps[<step>].overrides -> asset_types[<type>].overrides
 #
 # Only list what differs from the schema defaults in config.py. Unknown section
 # or flag names are rejected when this file loads, so typos surface immediately.

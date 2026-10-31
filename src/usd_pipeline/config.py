@@ -2,7 +2,7 @@
 
 Flags resolve in three layers, weakest to strongest:
 
-    defaults  ->  asset_types[<type>].overrides  ->  pipeline_steps[<step>].overrides
+    defaults  ->  pipeline_steps[<step>].overrides  ->  asset_types[<type>].overrides
 
 The dataclasses below are the schema: they declare which flags exist and what
 they default to. The YAML only needs to spell out what differs.
