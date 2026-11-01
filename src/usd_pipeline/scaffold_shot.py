@@ -39,6 +39,8 @@ from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import yaml
 from pxr import Sdf, Tf, Usd, UsdGeom
 
+from .shot_table import shot_table_path
+
 
 ROOT_PATH = "/World"
 SHOT_PATH = ROOT_PATH  # alias, kept for one release
@@ -359,7 +361,9 @@ def _write_root(path: str, sublayers: Sequence[str], settings: ShotSettings) -> 
     `defaultPrim` is set here as well as in the contributing layers, because it
     is layer metadata and does not compose up out of a sublayer: without it on
     the root, an Omniverse import has no prim to anchor on. A re-scaffold
-    rewrites it, so an older shot is repaired by running this again.
+    rewrites it. That does not migrate a shot scaffolded when the root was
+    `/Shot`: running this over one composes both `/Shot` and `/World`. Delete
+    the root `.usda` and `<shot>_layout.usda` first (see the README).
     """
     layer = _layer(path)
     stage = Usd.Stage.Open(layer)
@@ -772,11 +776,16 @@ def sequence_for_shot(shot_dir: str, shot_name: str) -> Optional[Tuple[str, str]
     if layer is None:
         return None
     suffix = "_layout.usda"
-    for entry in layer.subLayerPaths:
+    # Weakest first, because the sequence layout is sublayered last; and only
+    # a candidate with a shot table beside it counts, so an artist's own
+    # `./fx_layout.usda` sublayer is not mistaken for a sequence.
+    for entry in reversed(list(layer.subLayerPaths)):
         name = os.path.basename(entry)
         if name.endswith(suffix) and name != f"{shot_name}{suffix}":
             target = os.path.abspath(os.path.join(shot_dir, entry))
-            return os.path.dirname(target), name[: -len(suffix)]
+            seq_dir, seq_name = os.path.dirname(target), name[: -len(suffix)]
+            if os.path.exists(shot_table_path(seq_dir, seq_name)):
+                return seq_dir, seq_name
     return None
 
 
@@ -807,6 +816,5 @@ def set_layout_version(shot_dir: str, shot_name: str, version: str) -> None:
 
     # Imported here: scaffold_sequence imports this module at load time.
     from .scaffold_sequence import rebuild_sequence_animation
-    from .shot_table import shot_table_path
     if os.path.exists(shot_table_path(shot_dir, shot_name)):
         rebuild_sequence_animation(shot_dir, shot_name)

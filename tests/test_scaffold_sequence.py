@@ -526,3 +526,19 @@ def test_add_animation_with_only_layout_owned_assets_is_an_error(tmp_path):
     with pytest.raises(ValueError, match="No animation to add"):
         add_animation(os.path.join(seq_dir, "shots", "shot010"), "shot010",
                       animations=[ShotAsset("CamA", cam, "Camera")])
+
+
+def test_sequence_for_shot_ignores_a_foreign_layout_sublayer(tmp_path):
+    """An artist's `fx_layout.usda` ends in `_layout.usda` too; only a real sequence counts."""
+    seq_dir, _, baron = _sequence(tmp_path)
+    standalone = os.path.join(str(tmp_path), "lone")
+    root = scaffold_shot(standalone, "lone", assets=[ShotAsset("Baron", baron, "Characters")])
+    layer = Sdf.Layer.FindOrOpen(root)
+    layer.subLayerPaths.insert(0, "./fx_layout.usda"); layer.Save()
+    assert sequence_for_shot(standalone, "lone") is None
+
+    shot_dir = os.path.join(seq_dir, "shots", "shot010")
+    shot_root = Sdf.Layer.FindOrOpen(os.path.join(shot_dir, "shot010.usda"))
+    shot_root.subLayerPaths.insert(0, "./fx_layout.usda"); shot_root.Save()
+    owner = sequence_for_shot(shot_dir, "shot010")
+    assert (os.path.normcase(owner[0]), owner[1]) == (os.path.normcase(seq_dir), "SEQ010")
