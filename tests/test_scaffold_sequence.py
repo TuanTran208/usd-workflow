@@ -474,3 +474,55 @@ def test_a_cache_at_another_fps_warns(tmp_path):
     seq_dir, _, _ = _sequence(tmp_path)
     with pytest.warns(SequenceWarning, match="shot010.*Baron cache is 24 fps, sequence is 30 fps"):
         _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0, fps=24.0)
+
+
+# --- a bad cache is refused before anything is saved -----------------------
+
+def test_a_cache_with_the_wrong_default_prim_is_refused_before_it_is_saved(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    anim = os.path.join(seq_dir, "shots", "shot010", "shot010_animation.usda")
+    aggregator = os.path.join(seq_dir, "SEQ010_animation.usda")
+    before = open(aggregator, "rb").read()
+    with pytest.raises(ValueError, match="shot010.*Baron.*Baron_rig"):
+        _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0, root="Baron_rig")
+    layer = Sdf.Layer.OpenAsAnonymous(anim)
+    spec = layer.GetPrimAtPath("/World/Characters/Baron")
+    assert spec is None or "Anim_v001" not in (
+        spec.variantSets.get("Representation").variants.keys() if spec.variantSets.get("Representation") else [])
+    assert open(aggregator, "rb").read() == before
+    # and the sequence is still usable: the next good cache attaches and rebuilds
+    _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: -1.0)
+
+
+def test_a_missing_cache_is_refused_before_it_is_saved(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    with pytest.raises(ValueError, match="shot010.*Baron.*missing"):
+        add_animation(os.path.join(seq_dir, "shots", "shot010"), "shot010",
+                      animations=[ShotAsset("Baron", str(tmp_path / "nope.usda"), "Characters")])
+
+
+# --- camera and environment stay with layout ---------------------------------
+
+def test_add_animation_on_a_sequence_shot_skips_the_camera(tmp_path, capsys):
+    seq_dir, root, _ = _sequence(tmp_path)
+    baron = _write_animated(str(tmp_path / "anim" / "Baron.usda"), "Baron", range(0, 50), lambda f: -1.0)
+    cam = _write_animated(str(tmp_path / "anim" / "CamA.usda"), "CamA", range(0, 50), lambda f: 0.0)
+    for path in (baron, cam):
+        layer = Sdf.Layer.FindOrOpen(path)
+        layer.startTimeCode, layer.endTimeCode = 0, 49
+        layer.Save()
+    shot_dir = os.path.join(seq_dir, "shots", "shot010")
+    add_animation(shot_dir, "shot010", animations=[ShotAsset("Baron", baron, "Characters"),
+                                                   ShotAsset("CamA", cam, "Camera")])
+    assert "Skipping 'CamA': Camera is owned by the layout layer in a sequence" in capsys.readouterr().out
+    layer = Sdf.Layer.OpenAsAnonymous(os.path.join(shot_dir, "shot010_animation.usda"))
+    assert layer.GetPrimAtPath("/World/Characters/Baron") is not None
+    assert layer.GetPrimAtPath("/World/Camera/CamA") is None
+
+
+def test_add_animation_with_only_layout_owned_assets_is_an_error(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    cam = _write_animated(str(tmp_path / "anim" / "CamA.usda"), "CamA", range(0, 50), lambda f: 0.0)
+    with pytest.raises(ValueError, match="No animation to add"):
+        add_animation(os.path.join(seq_dir, "shots", "shot010"), "shot010",
+                      animations=[ShotAsset("CamA", cam, "Camera")])

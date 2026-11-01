@@ -63,6 +63,10 @@ CATEGORY_FOR_ASSET_TYPE = {
 
 ANIM_VARIANT_PREFIX = "Anim_"
 
+# Scopes a sequence's layout layer owns. An animation shot there must not
+# clip LO's set or override LO's camera, so `add_animation` leaves them out.
+LAYOUT_OWNED_SCOPES = ("Camera", "Environments")
+
 _VERSION_RE = re.compile(r"_v(\d+)$")
 _ANIM_RE = re.compile(rf"^{ANIM_VARIANT_PREFIX}v(\d+)$")
 
@@ -454,6 +458,31 @@ def _prim_path_for(
     )
 
 
+def _without_layout_owned(
+    targets: List[Tuple[str, ShotAsset]], shot_name: str
+) -> List[Tuple[str, ShotAsset]]:
+    """Drop what a sequence's layout layer owns, saying so, and fail if nothing is left.
+
+    The export allowlist lives in `export_assets`, but an animation manifest
+    from a real scene still lists the camera and the environment, and
+    attaching those here would clip LO's set and override LO's camera. Done
+    before any write, like the name check.
+    """
+    kept = []
+    for prim_path, asset in targets:
+        scope = next((scope for scope in LAYOUT_OWNED_SCOPES
+                      if prim_path.startswith(f"{ROOT_PATH}/{scope}/")), None)
+        if scope:
+            print(f"Skipping '{asset.name}': {scope} is owned by the layout layer in a sequence")
+        else:
+            kept.append((prim_path, asset))
+    if not kept:
+        raise ValueError(
+            f"No animation to add to '{shot_name}': everything given is owned "
+            f"by the layout layer in a sequence ({', '.join(LAYOUT_OWNED_SCOPES)}).")
+    return kept
+
+
 def _anim_variant_name(version: str) -> str:
     """`v002`, `Anim_v002` and `2` all name the same variant."""
     name = str(version).strip()
@@ -614,6 +643,13 @@ def add_animation(
     layout = _layout_prims(*(owner or (shot_dir, shot_name)))
     targets = [(_prim_path_for(asset, layout, shot_name), asset)
                for asset in animations]
+    if owner:
+        targets = _without_layout_owned(targets, shot_name)
+        # Judged before anything is saved: a cache the rebuild would refuse
+        # must not be left selected, or every later edit would refuse too.
+        from .scaffold_sequence import validate_new_caches
+        validate_new_caches(*owner, [(shot_name, prim_path, asset.path)
+                                     for prim_path, asset in targets])
 
     paths = _paths(shot_dir, shot_name)
     stage = Usd.Stage.Open(_layer(paths["animation"]))
@@ -699,6 +735,14 @@ def set_representation(
             f"'{asset_name}' in '{shot_name}' has no representation "
             f"'{variant}'. Available: {', '.join(available)}"
         )
+
+    if owner and wanted != LAYOUT_VARIANT:
+        # Before the selection is saved, as in add_animation: a cache the
+        # rebuild would refuse must not stay selected.
+        from .scaffold_sequence import _variant_payload, validate_new_caches
+        cache = _variant_payload(stage.GetRootLayer(), stage.GetRootLayer().GetPrimAtPath(prim_path), wanted)
+        if cache:
+            validate_new_caches(*owner, [(shot_name, prim_path, cache)])
 
     prim.GetVariantSets().AddVariantSet(REPRESENTATION_SET).SetVariantSelection(wanted)
     stage.GetRootLayer().Save()

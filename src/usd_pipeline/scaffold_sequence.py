@@ -436,6 +436,49 @@ def _selected_caches(
     return caches
 
 
+def _check_cache_file(shot_name: str, name: str, cache: str, prim_name: str) -> Sdf.Layer:
+    """The hard rules for one cache: it exists and roots at the layout export's prim.
+
+    Shared by the rebuild and by `validate_new_caches`, so a cache is judged
+    the same before it is saved as after. Returns the cache's metadata layer.
+    """
+    layer = _open_unowned(cache, metadata_only=True)
+    if layer is None:
+        raise ValueError(f"{shot_name}: cache for '{name}' is missing: {cache}")
+    if layer.defaultPrim != prim_name:
+        raise ValueError(
+            f"{shot_name}: cache for '{name}' has defaultPrim '{layer.defaultPrim}', "
+            f"layout export has '{prim_name}'")
+    return layer
+
+
+def validate_new_caches(
+    seq_dir: str, seq_name: str, caches: Sequence[Tuple[str, str, str]]
+) -> None:
+    """Refuse bad caches before a shot's animation layer is written.
+
+    `caches` is `(shot name, asset prim path, cache path)`. The rebuild
+    raises on a cache whose defaultPrim differs from the layout export's, but
+    by then `add_animation` has saved the selection, and the bad cache would
+    stay selected: every later edit in the sequence, and the next
+    `scaffold_sequence`, would raise on it too. Checking here, first, leaves
+    the shot as it was.
+
+    The layout export is resolved from the selected layout version, as the
+    rebuild does. A prim the version lacks is left to the caller's name check.
+    """
+    version = _selected_layout_version(seq_dir, seq_name)
+    layout = _layout_exports(_content_path(seq_dir, seq_name, version))
+    for shot_name, prim_path, cache in caches:
+        export = layout.get(prim_path)
+        if export is None:
+            continue
+        export_layer = _open_unowned(export, metadata_only=True)
+        if export_layer is None:
+            raise ValueError(f"layout export for '{prim_path}' is missing: {export}")
+        _check_cache_file(shot_name, Sdf.Path(prim_path).name, cache, export_layer.defaultPrim)
+
+
 def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_name: str) -> None:
     """The spec's mismatch rules for one asset's caches.
 
@@ -447,13 +490,7 @@ def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_nam
     two would disagree without a word.
     """
     for shot_name, cache in by_shot.items():
-        layer = _open_unowned(cache, metadata_only=True)
-        if layer is None:
-            raise ValueError(f"{shot_name}: cache for '{name}' is missing: {cache}")
-        if layer.defaultPrim != prim_name:
-            raise ValueError(
-                f"{shot_name}: cache for '{name}' has defaultPrim '{layer.defaultPrim}', "
-                f"layout export has '{prim_name}'")
+        layer = _check_cache_file(shot_name, name, cache, prim_name)
         if layer.HasTimeCodesPerSecond() and layer.timeCodesPerSecond != table.fps:
             warn(f"{shot_name}: {name} cache is {layer.timeCodesPerSecond:g} fps, "
                  f"sequence is {table.fps:g} fps")
