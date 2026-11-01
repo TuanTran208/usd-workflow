@@ -104,6 +104,14 @@ def validate(table: ShotTable) -> None:
             raise ValueError(
                 f"Shot {shot.name!r} ends at frame {shot.seq_end}, before it starts at {shot.seq_start}")
 
+    # Names key everything downstream (shot folders, clip slots, caches), so a
+    # repeated one would silently share a folder and a cache.
+    seen = set()
+    for shot in table.shots:
+        if shot.name in seen:
+            raise ValueError(f"shot name '{shot.name}' appears more than once")
+        seen.add(shot.name)
+
     table.shots.sort(key=lambda shot: shot.seq_start)
 
     for prev, nxt in zip(table.shots, table.shots[1:]):

@@ -20,6 +20,11 @@ def test_overlapping_shots_are_an_error(tmp_path):
         write_shot_table(str(tmp_path / "t.yaml"),
                          ShotTable("SEQ010", 30.0, [_entry("shot010", 1001, 1060), _entry("shot020", 1051, 1120)]))
 
+def test_a_repeated_shot_name_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="shot name 'shot010' appears more than once"):
+        write_shot_table(str(tmp_path / "t.yaml"),
+                         ShotTable("SEQ010", 30.0, [_entry("shot010", 1001, 1050), _entry("shot010", 1051, 1120)]))
+
 def test_a_gap_between_shots_warns_but_loads(tmp_path):
     table = ShotTable("SEQ010", 30.0, [_entry("shot010", 1001, 1050), _entry("shot020", 1061, 1120)])
     with pytest.warns(SequenceWarning, match="1051.*1060"):
