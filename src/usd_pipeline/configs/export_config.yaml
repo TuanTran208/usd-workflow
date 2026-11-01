@@ -3,7 +3,7 @@
 # These are the options understood by `file -typ "USD Export"` (NOT the keyword
 # arguments of cmds.mayaUSDExport, which differ). Flags resolve weakest to
 # strongest:
-#   defaults -> asset_types[<type>].overrides -> pipeline_steps[<step>].overrides
+#   defaults -> pipeline_steps[<step>].overrides -> asset_types[<type>].overrides
 #
 # Only list what differs from the schema defaults in config.py. Unknown section
 # or flag names are rejected when this file loads, so typos surface immediately.
@@ -83,12 +83,20 @@ asset_types:
         exportSkels: auto
         exportSkin: auto
         exportBlendShapes: 0
+      animation:
+        # Sample every frame. The layout export and the animation cache are
+        # the two clips of one USD Value Clips set, so they must cover the
+        # same attributes; a static-single-sample layout export would drop
+        # attributes the cache still animates.
+        staticSingleSample: 0
 
   Environment:
     match:
       path_contains: ["/environments/","/Environment/", "/env/"]
       group_contains: [ENV]
     overrides:
+      animation:
+        animation: 0
       advanced:
         exportInstances: 1
 
@@ -96,21 +104,32 @@ asset_types:
     match:
       path_contains: ["/props/"]
       group_contains: [PRP]
-    overrides: {}
+    overrides:
+      animation:
+        # Same clip-coverage reason as Character: layout export and cache
+        # must sample the same attributes.
+        staticSingleSample: 0
   Camera:
     match:
       path_contains: ["/Misc/","/Camera/"]
       group_contains: [CAM]
+    selection:
+      exclude_groups: ["ExportCam_GRP"]
     overrides: {}
 
 pipeline_steps:
   layout:
     overrides:
       animation:
-        animation: 0
+        # LO's blocking and camera motion must reach USD. Camera and
+        # Environment inherit staticSingleSample: 1 from here.
+        animation: 1
         staticSingleSample: 1
 
   animation:
+    # Camera and Environment are owned by the layout layer, so the animation
+    # step never exports (and so never overrides) them.
+    asset_types: [Character, Prop]
     overrides:
       animation:
         animation: 1
