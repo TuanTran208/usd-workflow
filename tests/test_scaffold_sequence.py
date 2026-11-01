@@ -184,8 +184,11 @@ def test_sequence_camera_cuts_between_shot_cameras(tmp_path):
     cam = UsdGeom.Camera(stage.GetPrimAtPath("/World/Camera/SequenceCamera"))
     assert cam.GetFocalLengthAttr().Get(1010) == 35.0
     assert cam.GetFocalLengthAttr().Get(1051) == 50.0
+    # Between the last frame of shot010 and the first of shot020 it is still CamA.
+    assert cam.GetFocalLengthAttr().Get(1050.5) == 35.0
     xf = UsdGeom.Xformable(cam.GetPrim())
     assert xf.ComputeLocalToWorldTransform(Usd.TimeCode(1060)).ExtractTranslation()[0] == 1060.0
+    assert 1050.0 <= xf.ComputeLocalToWorldTransform(Usd.TimeCode(1050.5)).ExtractTranslation()[0] <= 1051.0
 
 
 def test_a_lens_value_one_camera_leaves_unauthored_does_not_carry_over_from_the_last_shot(tmp_path):

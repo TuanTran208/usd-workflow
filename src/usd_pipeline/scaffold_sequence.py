@@ -89,6 +89,9 @@ from .shot_table import (
 SEQUENCE_CAMERA = "SequenceCamera"
 CAMERA_SCOPE = f"{ROOT_PATH}/Camera"
 
+# How far short of the next shot's first frame a shot's last extra sample sits.
+CUT_EPSILON = 1e-3
+
 # The lens, as opposed to the transform. An attribute no shot camera authors
 # is left off, so SequenceCamera keeps the schema fallback without pinning it.
 # One that any camera authors is written for every shot, so the cut also cuts
@@ -196,8 +199,16 @@ def bake_sequence_camera(
     """Write `/World/Camera/SequenceCamera` into one layout content file.
 
     Each shot's range is sampled from that shot's camera, every frame, so the
-    cut lands exactly on the table's boundary: held samples switch at the next
-    authored frame, and the next shot's camera authors that frame.
+    cut lands exactly on the table's boundary: the next shot's camera authors
+    the next frame.
+
+    Between two authored samples USD interpolates, so a time between the last
+    frame of one shot and the first of the next (1050.5 across a 35 and a 50
+    lens) would read a blend of the two cameras. Every shot but the last
+    therefore gets one more sample, a millisecond-of-a-frame short of the cut
+    (`CUT_EPSILON`), taken from its own camera: the blend is squeezed into
+    that sliver and any sub-frame time before the cut reads the shot's own
+    camera. Sub-frame playback and motion blur sample there.
 
     The transform is the source's local-to-world, baked into one matrix op, so
     whatever parenting the export carried is flattened rather than having to
@@ -219,14 +230,17 @@ def bake_sequence_camera(
             if any(source.GetPrim().GetAttribute(name).HasAuthoredValue()
                    for _shot, _stage, source in sources)]
 
-    for shot, _stage, source in sources:
+    for index, (shot, _stage, source) in enumerate(sources):
         source_xf = UsdGeom.Xformable(source.GetPrim())
         attrs = [(cam.GetPrim().GetAttribute(name), source.GetPrim().GetAttribute(name))
                  for name in lens]
-        for f in range(shot.seq_start, shot.seq_end + 1):
-            op.Set(source_xf.ComputeLocalToWorldTransform(Usd.TimeCode(f)), f)
+        times = [float(f) for f in range(shot.seq_start, shot.seq_end + 1)]
+        if index < len(sources) - 1:
+            times.append(shot.seq_end + 1 - CUT_EPSILON)
+        for t in times:
+            op.Set(source_xf.ComputeLocalToWorldTransform(Usd.TimeCode(t)), t)
             for target, attr in attrs:
-                target.Set(attr.Get(f), f)
+                target.Set(attr.Get(t), t)
 
     stage.GetRootLayer().Save()
 
