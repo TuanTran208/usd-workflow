@@ -314,6 +314,11 @@ to agree on every prim path. Running `scaffold_shot` on an existing shot
 rewrites the root's `defaultPrim`; the root layer is opened rather than
 cleared, so sublayers and overrides you added by hand survive.
 
+A shot scaffolded before the root became `/World` (it used `/Shot`) is not
+migrated by running `scaffold_shot` over it: the old root would compose both
+`/Shot` and `/World`. Delete its root `.usda` and `<shot>_layout.usda` (or
+re-create the folder) before re-scaffolding.
+
 ### Switching versions is a dropdown, not a file edit
 
 Both version axes are variant sets, so an artist switches in the Omniverse
@@ -762,6 +767,14 @@ for item in caught:
     if issubclass(item.category, SequenceWarning):
         print(item.message)
 ```
+
+### Known limitations
+
+The shot table is not stored per layout version, so `set_layout_version` back to
+a version that was published under a different cut composes that version's baked
+`SequenceCamera` with the current table's offsets. After a cut change,
+re-publish rather than switching back. Each rebuild also re-reads every selected
+cache, so `add_animation` on a large sequence takes seconds per cache.
 
 ---
 
