@@ -428,7 +428,9 @@ def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_nam
     A different root prim is an error: the clip reads one prim path from every
     file, so the cache would compose as nothing at all. A cache that starts
     late or runs short or long still plays, from its frame 0 for the shot's
-    length, so those only warn.
+    length, so those only warn. So does a different fps: the shot view
+    time-scales such a cache by the ratio, but the clip view does not, so the
+    two would disagree without a word.
     """
     for shot_name, cache in by_shot.items():
         layer = _open_unowned(cache, metadata_only=True)
@@ -438,6 +440,9 @@ def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_nam
             raise ValueError(
                 f"{shot_name}: cache for '{name}' has defaultPrim '{layer.defaultPrim}', "
                 f"layout export has '{prim_name}'")
+        if layer.HasTimeCodesPerSecond() and layer.timeCodesPerSecond != table.fps:
+            warn(f"{shot_name}: {name} cache is {layer.timeCodesPerSecond:g} fps, "
+                 f"sequence is {table.fps:g} fps")
         start, end = layer.startTimeCode, layer.endTimeCode
         if start != 0:
             warn(f"{shot_name}: cache for '{name}' starts at {start:g}, expected 0")

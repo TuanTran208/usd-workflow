@@ -129,7 +129,7 @@ def _sequence(tmp, table=None, fps_in_manifest=30.0, extra_assets=()):
     return seq_dir, root, baron
 
 
-def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Characters"):
+def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Characters", fps=30.0):
     """Writes a cache at <seq_dir>/../anim/<shot>_<name>.usda with root prim `root or name`,
     then attaches it to the shot with `add_animation`, which rebuilds the aggregator.
 
@@ -141,7 +141,7 @@ def _attach_cache(seq_dir, shot, name, frames, value, root=None, category="Chara
     Returns the cache path."""
     frames = list(frames)
     cache = os.path.join(os.path.dirname(seq_dir), "anim", f"{shot}_{name}.usda")
-    _write_animated(cache, root or name, frames, value)
+    _write_animated(cache, root or name, frames, value, fps=fps)
     cache_layer = Sdf.Layer.FindOrOpen(cache)
     cache_layer.startTimeCode, cache_layer.endTimeCode = min(frames), max(frames)
     cache_layer.Save()
@@ -464,3 +464,10 @@ def test_republishing_bakes_a_camera_export_replaced_on_disk(tmp_path):
     cam = UsdGeom.Camera(stage.GetPrimAtPath("/World/Camera/SequenceCamera"))
     assert cam.GetFocalLengthAttr().Get(1010) == 85.0
     assert held is not None
+
+
+def test_a_cache_at_another_fps_warns(tmp_path):
+    """Composed in the shot view a 24 fps cache is time-scaled; in the clip view it is not."""
+    seq_dir, _, _ = _sequence(tmp_path)
+    with pytest.warns(SequenceWarning, match="shot010.*Baron cache is 24 fps, sequence is 30 fps"):
+        _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0, fps=24.0)
