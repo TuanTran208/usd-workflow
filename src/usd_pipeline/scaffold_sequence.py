@@ -127,6 +127,27 @@ def camera_names(content_path: str) -> List[str]:
     return [prim.GetName() for prim in scope.GetAllChildren()] if scope else []
 
 
+# --- files the pipeline does not own ---------------------------------------
+
+def _open_unowned(path: str, metadata_only: bool = False) -> Optional[Sdf.Layer]:
+    """A fresh read of a file some other tool writes, or None if it is missing.
+
+    `FindOrOpen` and `Usd.Stage.Open(path)` hand back the in-memory layer
+    while any stage in the process holds it. Inside Maya that is the previous
+    publish's content after the file was replaced on disk, so a re-publish
+    would bake the old camera and check the old caches. An anonymous layer is
+    always read from disk and is never shared.
+
+    Only for layout exports, camera exports and animation caches. The
+    pipeline's own layers are not opened this way: they may hold unsaved
+    artist edits that a fresh read would not see.
+
+    `metadata_only` is for checks that read `defaultPrim` and time codes, so
+    a large cache is not parsed to be measured.
+    """
+    return Sdf.Layer.OpenAsAnonymous(path, metadataOnly=metadata_only)
+
+
 # --- the sequence camera --------------------------------------------------
 
 def _camera_asset(shot: ShotEntry, assets: Sequence[ShotAsset]) -> ShotAsset:
@@ -154,7 +175,10 @@ def _source_camera(
     repeat that.
     """
     asset = _camera_asset(shot, assets)
-    stage = Usd.Stage.Open(asset.path)
+    layer = _open_unowned(asset.path)
+    if layer is None:
+        raise ValueError(f"{shot.name}: camera export is missing: {asset.path}")
+    stage = Usd.Stage.Open(layer)
     default = stage.GetDefaultPrim()
     prim = (stage.GetPrimAtPath(default.GetPath().AppendPath(shot.camera_prim))
             if default else Usd.Prim())
@@ -407,7 +431,7 @@ def _check_caches(table: ShotTable, name: str, by_shot: Dict[str, str], prim_nam
     length, so those only warn.
     """
     for shot_name, cache in by_shot.items():
-        layer = Sdf.Layer.FindOrOpen(cache)
+        layer = _open_unowned(cache, metadata_only=True)
         if layer is None:
             raise ValueError(f"{shot_name}: cache for '{name}' is missing: {cache}")
         if layer.defaultPrim != prim_name:
@@ -468,7 +492,7 @@ def rebuild_sequence_animation(seq_dir: str, seq_name: str) -> str:
 
     prim_names: Dict[str, str] = {}
     for prim_path, by_shot in caches.items():
-        layout_layer = Sdf.Layer.FindOrOpen(layout[prim_path])
+        layout_layer = _open_unowned(layout[prim_path], metadata_only=True)
         if layout_layer is None:
             raise ValueError(f"layout export for '{prim_path}' is missing: {layout[prim_path]}")
         prim_names[prim_path] = layout_layer.defaultPrim

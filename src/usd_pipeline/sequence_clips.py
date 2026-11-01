@@ -128,11 +128,17 @@ def write_clip_manifest(path: str, slots: Sequence[ClipSlot], prim_path: str, la
     so a stage holding it picks up the new content.
     """
     slot_files = list(dict.fromkeys(slot.asset_path for slot in slots))
-    slot_layers = [Sdf.Layer.FindOrOpen(file) for file in slot_files]
+    # Anonymous, so a cache or export replaced on disk is read afresh even
+    # while a stage in this process still holds the old one. Neither is a
+    # layer the pipeline writes.
+    slot_layers = [Sdf.Layer.OpenAsAnonymous(file) for file in slot_files]
+    missing = [file for file, layer in zip(slot_files, slot_layers) if layer is None]
+    if missing:
+        raise ValueError(f"clip file is missing: {missing[0]}")
     manifest = Usd.ClipsAPI.GenerateClipManifestFromLayers(slot_layers, Sdf.Path(prim_path))
     attribute_paths = _attribute_paths(manifest, prim_path)
 
-    layout_layer = Sdf.Layer.FindOrOpen(layout_path)
+    layout_layer = Sdf.Layer.OpenAsAnonymous(layout_path)
     for attr_path in attribute_paths:
         layout_spec = layout_layer.GetAttributeAtPath(attr_path)
         if (layout_spec is not None and layout_spec.default is not None

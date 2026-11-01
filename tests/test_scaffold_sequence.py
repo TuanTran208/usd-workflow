@@ -410,3 +410,57 @@ def test_switching_layout_version_rebuilds_and_warns_about_an_orphaned_cache(tmp
     with pytest.warns(SequenceWarning, match="shot010.*Crate"):
         set_layout_version(seq_dir, "SEQ010", "v001")
     assert Sdf.Layer.FindOrOpen(os.path.join(seq_dir, "SEQ010_animation.usda")).GetPrimAtPath("/World/Props/Crate") is None
+
+
+# --- files the pipeline does not own --------------------------------------
+
+def _replace_on_disk(tmp_path, path, root, frames, value):
+    """Swaps `path` for a new file without touching any layer the process holds.
+
+    Written elsewhere and moved over, because `_write_animated` opens the
+    path through the layer registry and would update the held layer too,
+    which is exactly the sharing this test needs to be absent.
+    """
+    scratch = _write_animated(str(tmp_path / "scratch" / "new.usda"), root, frames, value)
+    layer = Sdf.Layer.OpenAsAnonymous(scratch)
+    layer.startTimeCode, layer.endTimeCode = min(frames), max(frames)
+    layer.Export(scratch)
+    os.replace(scratch, path)
+
+
+def test_a_rebuild_reads_a_cache_replaced_on_disk_while_a_stage_holds_the_old_one(tmp_path):
+    """Inside Maya a stage keeps the previous cache open; the rebuild must see the new file."""
+    seq_dir, _, _ = _sequence(tmp_path)
+    cache = _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0)
+    held = Usd.Stage.Open(cache)                      # the old content stays in memory
+    _replace_on_disk(tmp_path, cache, "Baron_rig", range(0, 50), lambda f: 0.0)
+    with pytest.raises(ValueError, match="shot010.*Baron.*Baron_rig"):
+        rebuild_sequence_animation(seq_dir, "SEQ010")
+    assert held.GetDefaultPrim().GetName() == "Baron"
+
+
+def test_a_rebuild_sees_the_new_length_of_a_cache_replaced_on_disk(tmp_path):
+    seq_dir, _, _ = _sequence(tmp_path)
+    cache = _attach_cache(seq_dir, "shot010", "Baron", range(0, 50), lambda f: 0.0)
+    held = Usd.Stage.Open(cache)
+    _replace_on_disk(tmp_path, cache, "Baron", range(0, 70), lambda f: 0.0)
+    with pytest.warns(SequenceWarning, match="shot010.*Baron.*70 frames.*50 frames"):
+        rebuild_sequence_animation(seq_dir, "SEQ010")
+    assert held is not None
+
+
+def test_republishing_bakes_a_camera_export_replaced_on_disk(tmp_path):
+    seq_dir, root, _ = _sequence(tmp_path)
+    cam_a = os.path.join(str(tmp_path), "layout_export", "CamA.usda")
+    held = Usd.Stage.Open(cam_a)                      # a stage still holds the 35mm camera
+    scratch = _write_camera_export(str(tmp_path / "scratch" / "CamA.usda"), "CamA",
+                                   range(1001, 1121), lambda f: 85.0)
+    Sdf.Layer.OpenAsAnonymous(scratch).Export(scratch + ".new.usda")
+    os.replace(scratch + ".new.usda", cam_a)
+    # The manifest directly: `_sequence` would rewrite the exports it just replaced.
+    scaffold_sequence(seq_dir, "SEQ010", _table(),
+                      os.path.join(str(tmp_path), "layout_export", "export_manifest.yaml"))
+    stage = Usd.Stage.Open(root)
+    cam = UsdGeom.Camera(stage.GetPrimAtPath("/World/Camera/SequenceCamera"))
+    assert cam.GetFocalLengthAttr().Get(1010) == 85.0
+    assert held is not None
