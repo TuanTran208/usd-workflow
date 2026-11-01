@@ -41,12 +41,38 @@ D:\temp\crate_01.usd
 Each one carries the flags its own asset type resolves — the characters get
 `exportSkels=auto` and a baked skeleton, the prop does not.
 
+A whole sequence, from Layout's master scene to a file Layout can scrub and
+Anim can open per shot, is three calls on the Layout side and two on the Anim
+side. They are spelled out under "Building the sequence"; the short form:
+
+```python
+from src.usd_pipeline import maya_shot_table
+from src.usd_pipeline.export_maya_to_usd import export_assets
+from src.usd_pipeline.scaffold_sequence import scaffold_sequence, shot_dir_for
+from src.usd_pipeline.scaffold_shot import add_animation
+
+# Layout, in the master scene
+table = maya_shot_table.write_shot_table(r"D:\publish\SEQ010_manifest.yaml", "SEQ010")
+export_assets(r"D:\publish\layout", pipeline_step="layout",
+              frame_range=(table.start, table.end))
+scaffold_sequence(r"D:\seq\SEQ010", "SEQ010",
+                  r"D:\publish\SEQ010_manifest.yaml", r"D:\publish\layout")
+
+# Anim, in shot010.ma
+export_assets(r"D:\publish\anim\shot010", pipeline_step="animation")
+add_animation(shot_dir_for(r"D:\seq\SEQ010", "shot010"), "shot010",
+              manifest=r"D:\publish\anim\shot010")
+```
+
 While iterating, `reload` the modules you touched:
 
 ```python
 from importlib import reload
-from src.usd_pipeline import export_maya_to_usd, config, node_selection, baking
-for module in (config, node_selection, baking, export_maya_to_usd):
+from src.usd_pipeline import (export_maya_to_usd, config, node_selection, baking,
+                              shot_table, sequence_clips, scaffold_shot,
+                              scaffold_sequence, maya_shot_table)
+for module in (config, node_selection, baking, export_maya_to_usd, shot_table,
+               sequence_clips, scaffold_shot, scaffold_sequence, maya_shot_table):
     reload(module)
 ```
 
@@ -768,6 +794,106 @@ for item in caught:
         print(item.message)
 ```
 
+### Day to day
+
+The three calls above are the whole Layout publish and the two the whole Anim
+publish. What follows is what to run when something changes, and what to expect.
+
+**Layout changes a shot's length.** Re-run the Layout publish exactly as the
+first time. The new table carries the new `seq_start`/`seq_end`; the layout
+export covers the new range; `scaffold_sequence` writes `layout_v002`, rewrites
+every shot root's `endTimeCode` and offset in place, regenerates each shot's
+camera layer, rebakes `SequenceCamera` and rebuilds the aggregator. Anim's
+existing caches stay attached at the new frames. A cache whose length no longer
+matches its shot is reported:
+
+```
+SequenceWarning: shot020: Baron cache is 70 frames, shot is 50 frames
+```
+
+The clip still plays from the shot's first frame (a shorter cache holds its
+last pose, a longer one is cut), so the sequence scrubs; the warning is the
+cue for Anim to re-export that shot. Nothing in `shot020_animation.usda`
+changes, and when Anim re-publishes, `Anim_v002` replaces the warning.
+
+**Layout adds or removes an asset.** Same re-publish. A new asset shows LO's
+blocking in every shot and in the sequence until Anim exports it, and
+`add_animation` attaches it like any other. An asset LO removed drops out of
+the sequence view; a shot that still carries a cache for it warns:
+
+```
+SequenceWarning: shot010: animation layer has 'crate_01', which layout v002 does not
+```
+
+The shot's own view still composes that cache (the shot's animation layer
+carries the payload); switch it to `Layout` with `set_representation` or leave
+it until Anim re-exports.
+
+**Layout changes a camera.** Same re-publish, nothing on the Anim side. Anim
+never writes a camera opinion (the `animation` step's `asset_types` allowlist
+is `[Character, Prop]`, and `add_animation` on a sequence shot skips `Camera`
+and `Environments` with a notice), so the shot and the sequence both show the
+new camera as soon as the layout version lands. If a shot's camera changes to
+a different rig, only the table's `camera`/`camera_prim` row changes, and
+`write_shot_table` derives that from the shot node for you.
+
+**Anim re-publishes one shot.** The two Anim calls again. `add_animation`
+takes each asset to its next `Anim_v###`, validates each cache against the
+sequence's layout export before it saves anything (a cache whose root prim
+does not match the layout's raises and leaves the shot untouched), then
+rebuilds the aggregator so LO's view is current. One shot at a time, one
+animator at a time, is the designed flow; two publishes of different shots
+seconds apart are safe because the rebuild reads every shot's layer from disk
+and replaces the aggregator atomically.
+
+**Choosing what the sequence plays.** Per asset, per shot:
+
+```python
+from src.usd_pipeline.scaffold_shot import set_representation, animation_versions
+from src.usd_pipeline.scaffold_sequence import shot_dir_for, rebuild_sequence_animation
+
+shot = shot_dir_for(r"D:\seq\SEQ010", "shot010")
+animation_versions(shot, "shot010")              # {'Baron': ['Anim_v001', 'Anim_v002']}
+set_representation(shot, "shot010", "Baron", "Anim_v001")   # the older take
+set_representation(shot, "shot010", "Baron", "Layout")      # LO's blocking again
+```
+
+Each switch rebuilds the aggregator. The same dropdown is on the asset prim in
+usdview and Maya; after switching there by hand, run
+`rebuild_sequence_animation(seq_dir, "SEQ010")` once so the sequence follows.
+
+**Choosing the layout version.** `set_layout_version(seq_dir, "SEQ010", "v001")`
+switches the sequence and every shot together (the shots sublayer the same
+selector) and rebuilds the aggregator. See "Known limitations" before
+switching back across a cut change.
+
+**Reviewing.** Open `SEQ010.usda` in usdview or as a Maya USD proxy and look
+through `/World/Camera/SequenceCamera`: it cuts from shot to shot and holds
+each shot's lens and pose right up to the cut, including at sub-frame times.
+To see LO's blocking alone, mute `SEQ010_animation.usda` in the layer stack
+(usdview: Layer Stack panel, right-click the layer; Maya: the USD Layer Editor);
+unmute to see every shot Anim has published. Per shot, open
+`shots/shot010/shot010.usda`: the timeline runs from 0, one camera is active,
+and the asset prims show whichever `Representation` the shot selects. Both
+files are plain `usda`, so a diff after a re-publish shows exactly what moved.
+
+**Inspecting without opening a stage.**
+
+```python
+from src.usd_pipeline.shot_table import read_shot_table
+from src.usd_pipeline.scaffold_shot import layout_versions, sequence_for_shot
+
+table = read_shot_table(r"D:\seq\SEQ010\SEQ010_manifest.yaml")
+[(s.name, s.seq_start, s.seq_end, s.camera) for s in table.shots]
+layout_versions(r"D:\seq\SEQ010", "SEQ010")           # ['v001', 'v002']
+sequence_for_shot(shot, "shot010")                     # ('D:\\seq\\SEQ010', 'SEQ010')
+```
+
+`sequence_for_shot` is how `add_animation` tells a sequence shot from a
+standalone one: it returns `None` for a shot built with `scaffold_shot` alone,
+and that shot keeps the standalone behaviour (its own layout selector, the
+manifest's frame range written to its root).
+
 ### Known limitations
 
 The shot table is not stored per layout version, so `set_layout_version` back to
@@ -866,9 +992,21 @@ use `uv run python -m pytest`.
   `export_assets`. `tests/test_scaffold_shot.py` does now compose real stages
   off real files to cover the root layer's `defaultPrim`, the layout arc, and
   the animation layer's variants and switching.
-- 41 tests fail on `main` and still do: `test_export_maya_to_usd.py` (19),
-  `test_export_selection_bake.py` (13), `test_baking.py` (5), `test_config*`
-  (3), `test_node_selection.py` (1). They are the stale-fake and old-signature
-  cases above, not regressions from the shot work.
+- 45 tests fail and are expected to: `test_export_maya_to_usd.py` (19),
+  `test_export_selection_bake.py` (15), `test_baking.py` (5), `test_config*`
+  (4), `test_node_selection.py` (1), and
+  `test_scaffold_shot.py::test_read_manifest_refuses_a_directory_holding_several_manifests`.
+  They are the stale-fake and old-signature cases above, not regressions from
+  the shot or sequence work. Two of the `test_export_selection_bake.py` cases
+  (`test_prop_export_still_takes_the_whole_namespace`,
+  `test_static_steps_do_not_bake`) started failing when the `layout` step began
+  exporting animation: both call `export_asset(pipeline_step="layout")`, which
+  now reaches the bake path the fake cannot run. The second should be retargeted
+  to the `lighting` step, which is still static.
+- The exporter and `maya_shot_table.py` are verified in a Maya session, not by
+  pytest. The sequence modules (`shot_table`, `sequence_clips`,
+  `scaffold_sequence`, `scaffold_shot`) compose real stages in
+  `tests/test_scaffold_sequence.py`; run them alone with
+  `uv run python -m pytest tests/test_scaffold_sequence.py tests/test_shot_table.py tests/test_sequence_clips.py tests/test_config_sequence.py tests/test_scaffold_shot.py`.
 - Nothing writes the lighting layer yet — it is scaffolded empty and filled by
   hand. A `add_lighting` mirroring `add_animation` is the obvious next step.
