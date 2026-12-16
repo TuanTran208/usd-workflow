@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sequence Layer Map</title>
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one column of figures, each figure = one claim; code-like monospace for file names, sans for prose. */
+:root{
+  --bg:#f7f6f2; --fg:#1d1f22; --muted:#5f6670; --rule:#d9d6cc; --panel:#ffffff;
+  --seq:#1f6f8b;     /* sequence-owned files */
+  --shot:#8a5a1a;    /* shot-owned files */
+  --export:#4c6b2f;  /* exports from Maya (not owned by the pipeline) */
+  --gen:#8b2f4c;     /* generated, never hand-edited */
+  --font-body:"IBM Plex Sans",system-ui,sans-serif;
+  --font-mono:"IBM Plex Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#15171a; --fg:#e8e6df; --muted:#a3a89f; --rule:#33373c; --panel:#1d2024;
+  --seq:#6fb6d2; --shot:#d9a35a; --export:#9cc26f; --gen:#d97aa0; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#15171a; --fg:#e8e6df; --muted:#a3a89f; --rule:#33373c; --panel:#1d2024;
+  --seq:#6fb6d2; --shot:#d9a35a; --export:#9cc26f; --gen:#d97aa0; color-scheme:dark }
+
+body{background:var(--bg);color:var(--fg);font-family:var(--font-body);line-height:1.5;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  padding-block:24px 48px}
+main{max-width:980px;margin:0 auto;display:grid;gap:40px}
+h1{font-size:1.6rem;font-weight:600;margin:0 0 4px;text-wrap:balance}
+h2{font-size:1.15rem;font-weight:600;margin:0 0 6px;text-wrap:balance}
+p{max-width:68ch;margin:0}
+.lede{color:var(--muted)}
+figure{margin:0;display:grid;gap:10px}
+figcaption{color:var(--muted);font-size:.92rem;max-width:72ch}
+.fig{overflow-x:auto;background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:12px}
+svg{display:block;max-width:100%;height:auto;font-family:var(--font-mono);font-size:12px}
+.legend{display:flex;flex-wrap:wrap;gap:14px 22px;font-size:.88rem;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:7px}
+.sw{width:14px;height:14px;border-radius:3px;display:inline-block;border:1px solid var(--rule)}
+table{border-collapse:collapse;width:100%;font-size:.92rem}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:.8rem;letter-spacing:.04em;text-transform:uppercase}
+code{font-family:var(--font-mono);font-size:.9em}
+.tbl{overflow-x:auto}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<main>
+<header>
+  <h1>Sequence Layer Map</h1>
+  <p class="lede">The files <code>scaffold_sequence</code> writes for one sequence with two shots, what each one points at, and what actually composes when you open the sequence versus one shot. Paths and offsets are taken from a real generated SEQ010.</p>
+</header>
+
+<div class="legend">
+  <span><i class="sw" style="background:var(--seq)"></i>sequence files (LO)</span>
+  <span><i class="sw" style="background:var(--shot)"></i>shot files (Anim)</span>
+  <span><i class="sw" style="background:var(--gen)"></i>generated, never hand-edited</span>
+  <span><i class="sw" style="background:var(--export)"></i>Maya exports (payloads / clips)</span>
+</div>
+
+<!-- ============ FIGURE 1: files on disk and the arcs between them ============ -->
+<figure>
+  <h2>1. The files, and the arcs between them</h2>
+  <div class="fig">
+  <svg viewBox="0 0 960 620" role="img" aria-label="File tree of a sequence: the sequence root sublayers lighting, animation and layout; the layout selector payloads a layout version which payloads the Maya exports; each shot root sublayers its own three layers and, last and weakest, the sequence layout selector with a negative time offset; the generated animation aggregator points at the caches and layout exports as value clips.">
+    <defs>
+      <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+      <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--gen)"/></marker>
+    </defs>
+    <g fill="none" stroke="currentColor" stroke-width="1.2">
+      <!-- SEQUENCE column -->
+      <rect x="20" y="20" width="250" height="34" rx="4" stroke="var(--seq)" stroke-width="2"/>
+      <rect x="20" y="86" width="250" height="30" rx="4" stroke="var(--seq)"/>
+      <rect x="20" y="134" width="250" height="30" rx="4" stroke="var(--gen)" stroke-width="2"/>
+      <rect x="20" y="182" width="250" height="30" rx="4" stroke="var(--seq)" stroke-width="2"/>
+      <rect x="60" y="250" width="250" height="44" rx="4" stroke="var(--seq)"/>
+      <rect x="20" y="330" width="250" height="30" rx="4" stroke="var(--gen)"/>
+      <!-- EXPORTS column -->
+      <rect x="380" y="250" width="200" height="30" rx="4" stroke="var(--export)" stroke-width="2"/>
+      <rect x="380" y="292" width="200" height="30" rx="4" stroke="var(--export)" stroke-width="2"/>
+      <rect x="380" y="334" width="200" height="30" rx="4" stroke="var(--export)" stroke-width="2"/>
+      <rect x="380" y="134" width="200" height="30" rx="4" stroke="var(--export)" stroke-width="2"/>
+      <!-- SHOT columns -->
+      <rect x="650" y="20" width="290" height="34" rx="4" stroke="var(--shot)" stroke-width="2"/>
+      <rect x="650" y="86" width="290" height="30" rx="4" stroke="var(--shot)"/>
+      <rect x="650" y="134" width="290" height="30" rx="4" stroke="var(--shot)" stroke-width="2"/>
+      <rect x="650" y="182" width="290" height="30" rx="4" stroke="var(--gen)"/>
+      <rect x="650" y="420" width="290" height="34" rx="4" stroke="var(--shot)" stroke-width="2"/>
+      <rect x="650" y="486" width="290" height="30" rx="4" stroke="var(--shot)"/>
+      <rect x="650" y="534" width="290" height="30" rx="4" stroke="var(--shot)"/>
+      <rect x="650" y="582" width="290" height="30" rx="4" stroke="var(--gen)"/>
+    </g>
+    <!-- labels -->
+    <g fill="currentColor">
+      <text x="30" y="34" font-weight="500">SEQ010/SEQ010.usda</text>
+      <text x="30" y="48" font-size="10" fill="var(--muted)">LO opens this · time 1001..1120</text>
+      <text x="30" y="105">SEQ010_lighting.usda</text>
+      <text x="30" y="153">SEQ010_animation.usda</text>
+      <text x="30" y="201">SEQ010_layout.usda</text>
+      <text x="70" y="267">layout/SEQ010_layout_v001.usda</text>
+      <text x="70" y="283" font-size="10" fill="var(--muted)">/World/Characters/Baron  /World/Camera/CamA CamB SequenceCamera</text>
+      <text x="30" y="349">clips/Baron.manifest.usda</text>
+
+      <text x="390" y="153">anim/shot010_Baron.usda</text>
+      <text x="390" y="269">layout_export/Baron.usda</text>
+      <text x="390" y="311">layout_export/CamA.usda</text>
+      <text x="390" y="353">layout_export/CamB.usda</text>
+
+      <text x="660" y="34" font-weight="500">shots/shot010/shot010.usda</text>
+      <text x="660" y="48" font-size="10" fill="var(--muted)">Anim opens this · time 0..49</text>
+      <text x="660" y="105">shot010_lighting.usda</text>
+      <text x="660" y="153">shot010_animation.usda</text>
+      <text x="660" y="201">shot010_layout.usda</text>
+
+      <text x="660" y="434" font-weight="500">shots/shot020/shot020.usda</text>
+      <text x="660" y="448" font-size="10" fill="var(--muted)">time 0..69</text>
+      <text x="660" y="505">shot020_lighting.usda</text>
+      <text x="660" y="553">shot020_animation.usda</text>
+      <text x="660" y="601">shot020_layout.usda</text>
+    </g>
+    <!-- sublayer arcs: sequence root -> its three layers (strongest first) -->
+    <g fill="none" stroke="currentColor" stroke-width="1.2" marker-end="url(#a)">
+      <path d="M26,54 L26,101 L20,101" />
+      <path d="M26,54 L26,149 L20,149" />
+      <path d="M26,54 L26,197 L20,197" />
+      <!-- selector payload -> version -->
+      <path d="M145,212 L145,250" />
+      <!-- version payloads -> exports -->
+      <path d="M310,265 L380,265" />
+      <path d="M310,272 Q345,272 345,307 L380,307" />
+      <path d="M310,279 Q355,279 355,349 L380,349" />
+      <!-- shot010 root -> its layers -->
+      <path d="M656,54 L656,101 L650,101" />
+      <path d="M656,54 L656,149 L650,149" />
+      <path d="M656,54 L656,197 L650,197" />
+      <!-- shot020 root -> its layers -->
+      <path d="M656,454 L656,501 L650,501" />
+      <path d="M656,454 L656,549 L650,549" />
+      <path d="M656,454 L656,597 L650,597" />
+      <!-- shot010 animation -> cache (payload inside Anim_v001 variant) -->
+      <path d="M650,149 L580,149" />
+      <!-- shot roots -> SEQ010_layout.usda (last sublayer, offset) -->
+      <path d="M700,54 L700,70 Q700,78 692,78 L300,78 Q290,78 290,88 L290,182 L270,197" />
+      <path d="M720,454 L720,400 Q720,392 712,392 L300,392 Q290,392 290,382 L290,212 L270,205" />
+    </g>
+    <!-- clip arcs from the generated aggregator (colored) -->
+    <g fill="none" stroke="var(--gen)" stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#ag)">
+      <path d="M270,149 L380,149" />
+      <path d="M270,157 Q330,157 330,230 Q330,265 380,265" />
+      <path d="M145,164 L145,330" />
+    </g>
+    <!-- arc labels -->
+    <g fill="var(--muted)" font-size="10">
+      <text x="34" y="72">subLayers, index 0 strongest</text>
+      <text x="152" y="238">payload (variant layoutVersion = v001)</text>
+      <text x="316" y="258">payload</text>
+      <text x="316" y="300" >(Representation = Layout)</text>
+      <text x="300" y="142" fill="var(--gen)">clip slot 0 (shot010)</text>
+      <text x="300" y="200" fill="var(--gen)">clip slot 1 (shot020 = layout)</text>
+      <text x="150" y="250" fill="var(--gen)" transform="rotate(90 150 250)">manifestAssetPath</text>
+      <text x="586" y="143">payload (Representation = Anim_v001)</text>
+      <text x="320" y="74" font-weight="500">subLayer index 3 (weakest), offset = -1001</text>
+      <text x="320" y="406" font-weight="500">subLayer index 3 (weakest), offset = -1051</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>Solid arrows are sublayers and payloads. Dashed arrows are the Value Clips the generated aggregator points at: slot 0 plays Anim's cache for shot010, slot 1 plays LO's own Baron export for shot020 because that shot has no cache yet. Both shot roots sublayer the same <code>SEQ010_layout.usda</code> as their last entry, each with its own negative offset, so there is one copy of LO's layout.</figcaption>
+</figure>
+
+<!-- ============ FIGURE 2: what composes when you open each file ============ -->
+<figure>
+  <h2>2. What composes when you open each root</h2>
+  <div class="fig">
+  <svg viewBox="0 0 960 470" role="img" aria-label="Two composed stages side by side. Opening SEQ010.usda: the layer stack is lighting, animation (clips), layout selector, layout version, then the asset payloads; Baron plays the cache during shot010 and the layout export during shot020 on the 1001 to 1120 timeline, and SequenceCamera cuts from CamA to CamB. Opening shot010.usda: the stack is shot lighting, shot animation with Anim_v001 payload, shot layout layer deactivating CamB and SequenceCamera, then the sequence layout shifted by minus 1001 so the shot runs 0 to 49 and sees only CamA.">
+    <defs>
+      <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    </defs>
+    <!-- LEFT: SEQ010.usda -->
+    <g fill="currentColor">
+      <text x="20" y="24" font-weight="600" font-size="13">Open SEQ010.usda  (LO review, 1001..1120)</text>
+      <text x="20" y="42" font-size="10" fill="var(--muted)">strongest at top; a stronger opinion wins</text>
+    </g>
+    <g fill="none" stroke-width="1.2">
+      <rect x="20" y="56" width="420" height="30" rx="4" stroke="var(--seq)"/>
+      <rect x="20" y="94" width="420" height="44" rx="4" stroke="var(--gen)" stroke-width="2"/>
+      <rect x="20" y="146" width="420" height="30" rx="4" stroke="var(--seq)"/>
+      <rect x="40" y="184" width="400" height="44" rx="4" stroke="var(--seq)"/>
+      <rect x="60" y="236" width="380" height="58" rx="4" stroke="var(--export)" stroke-width="2"/>
+    </g>
+    <g fill="currentColor">
+      <text x="30" y="75">SEQ010_lighting.usda   (empty)</text>
+      <text x="30" y="112">SEQ010_animation.usda   clips on /World/Characters/Baron</text>
+      <text x="30" y="128" font-size="10" fill="var(--muted)">1001..1050 → anim/shot010_Baron.usda frames 0..49     1051..1120 → layout_export/Baron.usda frames 1051..1120</text>
+      <text x="30" y="165">SEQ010_layout.usda   selects layoutVersion = v001</text>
+      <text x="50" y="203">layout/SEQ010_layout_v001.usda</text>
+      <text x="50" y="219" font-size="10" fill="var(--muted)">/World  Characters/Baron  Camera/CamA  Camera/CamB  Camera/SequenceCamera (baked: CamA 1001..1050, CamB 1051..1120)</text>
+      <text x="70" y="256">payloads (Representation = Layout)</text>
+      <text x="70" y="272" font-size="10" fill="var(--muted)">layout_export/Baron.usda   layout_export/CamA.usda   layout_export/CamB.usda</text>
+      <text x="70" y="286" font-size="10" fill="var(--muted)">supply the prim hierarchy and types (SkelRoot); clips override attribute values on top</text>
+    </g>
+    <!-- result strip left -->
+    <g>
+      <rect x="20" y="318" width="420" height="22" rx="3" fill="none" stroke="var(--rule)"/>
+      <rect x="21" y="319" width="175" height="20" fill="var(--gen)" opacity=".55"/>
+      <rect x="196" y="319" width="243" height="20" fill="var(--export)" opacity=".45"/>
+      <text x="26" y="333" fill="currentColor" font-size="10">Baron = cache (shot010)</text>
+      <text x="202" y="333" fill="currentColor" font-size="10">Baron = LO blocking (shot020, no cache yet)</text>
+      <text x="20" y="356" fill="var(--muted)" font-size="10">1001</text>
+      <text x="186" y="356" fill="var(--muted)" font-size="10">1051</text>
+      <text x="410" y="356" fill="var(--muted)" font-size="10">1120</text>
+      <text x="20" y="380" fill="currentColor" font-size="11">SequenceCamera: CamA → cut at 1051 → CamB</text>
+    </g>
+
+    <!-- RIGHT: shot010.usda -->
+    <g fill="currentColor">
+      <text x="500" y="24" font-weight="600" font-size="13">Open shots/shot010/shot010.usda  (Anim, 0..49)</text>
+      <text x="500" y="42" font-size="10" fill="var(--muted)">same rule; the sequence layout is last, so it is weakest</text>
+    </g>
+    <g fill="none" stroke-width="1.2">
+      <rect x="500" y="56" width="440" height="30" rx="4" stroke="var(--shot)"/>
+      <rect x="500" y="94" width="440" height="44" rx="4" stroke="var(--shot)" stroke-width="2"/>
+      <rect x="500" y="146" width="440" height="44" rx="4" stroke="var(--gen)"/>
+      <rect x="500" y="198" width="440" height="30" rx="4" stroke="var(--seq)" stroke-width="2"/>
+      <rect x="520" y="236" width="420" height="58" rx="4" stroke="var(--seq)"/>
+    </g>
+    <g fill="currentColor">
+      <text x="510" y="75">shot010_lighting.usda   (empty)</text>
+      <text x="510" y="112">shot010_animation.usda   Baron: Representation = Anim_v001</text>
+      <text x="510" y="128" font-size="10" fill="var(--muted)">payload anim/shot010_Baron.usda, frames 0..49, no offset (shot and cache share the local timeline)</text>
+      <text x="510" y="165">shot010_layout.usda   (generated per shot)</text>
+      <text x="510" y="181" font-size="10" fill="var(--muted)">over Camera/CamB active=false · over Camera/SequenceCamera active=false</text>
+      <text x="510" y="217">../../SEQ010_layout.usda   with layer offset = -1001</text>
+      <text x="530" y="256">→ layout_v001 → payloads, all shifted by -1001</text>
+      <text x="530" y="272" font-size="10" fill="var(--muted)">sequence frame 1001 appears at shot frame 0; CamA animation lands on 0..49</text>
+      <text x="530" y="286" font-size="10" fill="var(--muted)">Baron's Layout variant is NOT composed: the stronger animation layer picked Anim_v001</text>
+    </g>
+    <!-- result strip right -->
+    <g>
+      <rect x="500" y="318" width="440" height="22" rx="3" fill="none" stroke="var(--rule)"/>
+      <rect x="501" y="319" width="438" height="20" fill="var(--shot)" opacity=".5"/>
+      <text x="506" y="333" fill="currentColor" font-size="10">Baron = Anim_v001 cache, frames 0..49</text>
+      <text x="500" y="356" fill="var(--muted)" font-size="10">0</text>
+      <text x="922" y="356" fill="var(--muted)" font-size="10">49</text>
+      <text x="500" y="380" fill="currentColor" font-size="11">Camera: only CamA active (CamB and SequenceCamera deactivated)</text>
+    </g>
+
+    <!-- arrows down each stack -->
+    <g fill="none" stroke="currentColor" stroke-width="1" marker-end="url(#b)">
+      <path d="M12,60 L12,300" opacity=".5"/>
+      <path d="M492,60 L492,300" opacity=".5"/>
+    </g>
+    <g fill="var(--muted)" font-size="9">
+      <text x="4" y="170" transform="rotate(-90 4 170)" text-anchor="middle">strong → weak</text>
+      <text x="484" y="170" transform="rotate(-90 484 170)" text-anchor="middle">strong → weak</text>
+    </g>
+    <!-- bottom note -->
+    <g fill="currentColor" font-size="11">
+      <text x="20" y="420">Same SEQ010_layout.usda in both stacks. The sequence reads it at its own frames; each shot reads it through its own offset.</text>
+      <text x="20" y="440" fill="var(--muted)" font-size="10">A re-publish by LO replaces layout_v001 with v002 and re-points the selector: every shot and the sequence see it at once. Anim's shot010_animation.usda is never touched by that.</text>
+    </g>
+  </svg>
+  </div>
+  <figcaption>Left: the sequence composes the clips layer above the layout, so Baron's values come from the cache during shot010 and from LO's export during shot020, while the payload underneath still supplies the prim hierarchy. Right: the shot composes its own animation layer above the shifted sequence layout, so the cache replaces the Layout variant entirely and the timeline starts at 0.</figcaption>
+</figure>
+
+<!-- ============ TABLE: who writes what ============ -->
+<section>
+  <h2>3. Who writes each file, and when</h2>
+  <div class="tbl">
+  <table>
+    <thead><tr><th>File</th><th>Written by</th><th>Rewritten when</th><th>Points at</th></tr></thead>
+    <tbody>
+      <tr><td><code>SEQ010.usda</code></td><td>scaffold_sequence</td><td>every publish (metadata only; foreign sublayers kept)</td><td>lighting, animation, layout (sublayers, strongest first)</td></tr>
+      <tr><td><code>SEQ010_manifest.yaml</code></td><td>maya_shot_table.write_shot_table → copied by scaffold_sequence</td><td>every publish</td><td>nothing; it is the timing source for everything below</td></tr>
+      <tr><td><code>SEQ010_layout.usda</code></td><td>scaffold_sequence</td><td>every publish (adds a variant, keeps old ones)</td><td>layout/SEQ010_layout_v###.usda (payload per layoutVersion variant)</td></tr>
+      <tr><td><code>layout/SEQ010_layout_v###.usda</code></td><td>scaffold_sequence</td><td>new file per publish</td><td>LO's exports (payload per asset, Representation = Layout); holds the baked SequenceCamera</td></tr>
+      <tr><td><code>SEQ010_animation.usda</code></td><td>rebuild_sequence_animation</td><td>every publish, every add_animation, every set_representation / set_layout_version</td><td>caches and LO's exports as Value Clips; clips/*.manifest.usda</td></tr>
+      <tr><td><code>SEQ010_lighting.usda</code></td><td>scaffold_sequence, once</td><td>never</td><td>hand-authored lighting</td></tr>
+      <tr><td><code>shots/&lt;shot&gt;/&lt;shot&gt;.usda</code></td><td>scaffold_sequence</td><td>every publish (time range and offset updated in place)</td><td>its three shot layers, then <code>../../SEQ010_layout.usda</code> with offset −seq_start</td></tr>
+      <tr><td><code>shots/&lt;shot&gt;/&lt;shot&gt;_animation.usda</code></td><td>add_animation</td><td>each Anim publish (adds Anim_v###, keeps old ones)</td><td>that shot's caches (payload per Anim_v### variant)</td></tr>
+      <tr><td><code>shots/&lt;shot&gt;/&lt;shot&gt;_layout.usda</code></td><td>scaffold_sequence</td><td>every publish (cleared and rewritten)</td><td>nothing; only deactivates the other shots' cameras and SequenceCamera</td></tr>
+      <tr><td><code>shots/&lt;shot&gt;/&lt;shot&gt;_lighting.usda</code></td><td>scaffold_sequence, once</td><td>never</td><td>hand-authored lighting</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+</main></body>
+
+</html>

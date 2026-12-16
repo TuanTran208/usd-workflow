@@ -2,7 +2,7 @@
 
 Flags resolve in three layers, weakest to strongest:
 
-    defaults  ->  asset_types[<type>].overrides  ->  pipeline_steps[<step>].overrides
+    defaults  ->  pipeline_steps[<step>].overrides  ->  asset_types[<type>].overrides
 
 The dataclasses below are the schema: they declare which flags exist and what
 they default to. The YAML only needs to spell out what differs.
@@ -38,9 +38,8 @@ class GeneralSettings:
     # Assets export flat and are placed in the shot hierarchy by reference, so
     # rootPrim stays empty unless a config deliberately nests an asset type.
     rootPrim: str = "Test"
-    rootPrimType: str = "scope"
+    rootPrimType: str = "xform"
     defaultPrim: str = ""
-    stripNamespaces: int = 0
     worldspace: int = 0
 
 
@@ -100,6 +99,8 @@ class AdvancedSettings:
     exportInstances: int = 1
     mergeTransformAndShape: int = 1
     includeEmptyTransforms: int = 1
+    stripNamespaces: int = 1
+
 
 SECTIONS = {
     "general": GeneralSettings,
@@ -143,18 +144,75 @@ class AssetTypeMatch:
 
 
 @dataclass
+class SelectionRules:
+    """Which scene nodes an export gathers.
+
+    Not translator flags: these drive the `cmds` queries that build the export
+    selection, so they sit beside `overrides` rather than inside it. Naming any
+    object set or include group narrows the export to those nodes and their
+    descendants; naming none falls back to the whole namespace.
+    """
+    object_sets: List[str] = field(default_factory=list)
+    include_groups: List[str] = field(default_factory=list)
+    exclude_groups: List[str] = field(default_factory=list)
+    types: List[str] = field(default_factory=list)
+
+    @property
+    def has_seed(self) -> bool:
+        """True when the rules name somewhere to start gathering from."""
+        return bool(self.object_sets or self.include_groups)
+
+
+@dataclass
+class BakeRules:
+    """What to bake before handing the selection to the translator.
+
+    There is deliberately no `enabled` flag: baking triggers off the resolved
+    `animation` flag, so a second switch could only ever contradict it.
+    """
+    types: List[str] = field(default_factory=lambda: ["joint"])
+    attributes: List[str] = field(
+        default_factory=lambda: ["translate", "rotate", "scale"]
+    )
+    sample_by: float = 1.0
+
+
+@dataclass
 class AssetTypeConfig:
     match: AssetTypeMatch = field(default_factory=AssetTypeMatch)
+    selection: SelectionRules = field(default_factory=SelectionRules)
+    bake: BakeRules = field(default_factory=BakeRules)
     overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
 class PipelineStepConfig:
+    """Flag overrides for one pipeline step, plus which asset types it exports.
+
+    `asset_types` is an allowlist: None means the step exports every type. A
+    step lists types when another layer owns the rest, e.g. the animation step
+    must not re-export the camera or set that the layout layer already owns.
+    """
     overrides: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    asset_types: Optional[List[str]] = None
 
 
 def _default_sections() -> Dict[str, Any]:
     return {name: section_cls() for name, section_cls in SECTIONS.items()}
+
+
+def _validate_keys(raw: Any, allowed: Iterable[str], where: str) -> Dict[str, Any]:
+    """Reject unknown keys in a dataclass-shaped YAML block."""
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}: expected a mapping")
+    allowed = set(allowed)
+    unknown = set(raw) - allowed
+    if unknown:
+        raise ConfigError(
+            f"{where}: unknown key(s) {', '.join(sorted(unknown))}. "
+            f"Available: {', '.join(sorted(allowed))}"
+        )
+    return raw
 
 
 def _validate_overrides(overrides: Any, where: str) -> Dict[str, Dict[str, Any]]:
@@ -178,6 +236,17 @@ def _validate_overrides(overrides: Any, where: str) -> Dict[str, Dict[str, Any]]
                     f"Known flags: {', '.join(sorted(known))}"
                 )
     return overrides
+
+
+def _step_to_dict(step: PipelineStepConfig) -> Dict[str, Any]:
+    """Serialize a step, writing the allowlist only when one is set.
+
+    Omitting it keeps "every type" (None) distinct from an empty allowlist.
+    """
+    data: Dict[str, Any] = {"overrides": step.overrides}
+    if step.asset_types is not None:
+        data["asset_types"] = list(step.asset_types)
+    return data
 
 
 def _flatten(overrides: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -231,6 +300,11 @@ class USDExportConfig:
                 f"Unknown pipeline step '{name}'. Configured steps: {known}"
             ) from None
 
+    def step_exports(self, pipeline_step: str, asset_type: str) -> bool:
+        """True when `pipeline_step` exports assets of `asset_type`."""
+        types = self._pipeline_step(pipeline_step).asset_types
+        return types is None or asset_type in types
+
     # --- resolution ---
 
     def flags_for(
@@ -242,10 +316,10 @@ class USDExportConfig:
         flags: Dict[str, Any] = {}
         for section in self.defaults.values():
             flags.update(asdict(section))
-        if asset_type is not None:
-            flags.update(_flatten(self._asset_type(asset_type).overrides))
         if pipeline_step is not None:
             flags.update(_flatten(self._pipeline_step(pipeline_step).overrides))
+        if asset_type is not None:
+            flags.update(_flatten(self._asset_type(asset_type).overrides))
         return flags
 
     def options_for(
@@ -287,13 +361,18 @@ class USDExportConfig:
         data = {
             "fallback_asset_type": self.fallback_asset_type,
             "defaults": {name: asdict(inst) for name, inst in self.defaults.items()},
-            "asset_types": {
-                name: {"match": asdict(cfg.match), "overrides": cfg.overrides}
-                for name, cfg in self.asset_types.items()
-            },
             "pipeline_steps": {
-                name: {"overrides": cfg.overrides}
+                name: _step_to_dict(cfg)
                 for name, cfg in self.pipeline_steps.items()
+            },
+            "asset_types": {
+                name: {
+                    "match": asdict(cfg.match),
+                    "selection": asdict(cfg.selection),
+                    "bake": asdict(cfg.bake),
+                    "overrides": cfg.overrides,
+                }
+                for name, cfg in self.asset_types.items()
             },
         }
         with open(filepath, "w", encoding="utf-8") as f:
@@ -315,16 +394,25 @@ class USDExportConfig:
         asset_types = {}
         for name, raw in (data.get("asset_types") or {}).items():
             raw = raw or {}
-            match_raw = raw.get("match") or {}
-            unknown = set(match_raw) - {"path_contains", "group_contains"}
-            if unknown:
-                raise ConfigError(
-                    f"asset_types.{name}.match: unknown key(s) "
-                    f"{', '.join(sorted(unknown))}. "
-                    f"Available: path_contains, group_contains"
-                )
+            match_raw = _validate_keys(
+                raw.get("match") or {},
+                ("path_contains", "group_contains"),
+                f"asset_types.{name}.match",
+            )
+            selection_raw = _validate_keys(
+                raw.get("selection") or {},
+                (f.name for f in fields(SelectionRules)),
+                f"asset_types.{name}.selection",
+            )
+            bake_raw = _validate_keys(
+                raw.get("bake") or {},
+                (f.name for f in fields(BakeRules)),
+                f"asset_types.{name}.bake",
+            )
             asset_types[name] = AssetTypeConfig(
                 match=AssetTypeMatch(**match_raw),
+                selection=SelectionRules(**selection_raw),
+                bake=BakeRules(**bake_raw),
                 overrides=_validate_overrides(
                     raw.get("overrides") or {}, f"asset_types.{name}.overrides"
                 ),
@@ -332,11 +420,28 @@ class USDExportConfig:
 
         pipeline_steps = {}
         for name, raw in (data.get("pipeline_steps") or {}).items():
-            raw = raw or {}
+            raw = _validate_keys(
+                raw or {}, ("overrides", "asset_types"), f"pipeline_steps.{name}"
+            )
+            allowed_types = raw.get("asset_types")
+            if allowed_types is not None:
+                if not isinstance(allowed_types, list):
+                    raise ConfigError(
+                        f"pipeline_steps.{name}.asset_types: expected a list of asset types"
+                    )
+                # A typo here would silently skip a type's export, so fail on load.
+                for type_name in allowed_types:
+                    if type_name not in asset_types:
+                        raise ConfigError(
+                            f"pipeline_steps.{name}.asset_types: unknown asset type "
+                            f"'{type_name}'. Configured asset types: "
+                            f"{', '.join(asset_types) or '<none>'}"
+                        )
             pipeline_steps[name] = PipelineStepConfig(
                 overrides=_validate_overrides(
                     raw.get("overrides") or {}, f"pipeline_steps.{name}.overrides"
-                )
+                ),
+                asset_types=None if allowed_types is None else list(allowed_types),
             )
 
         return cls(

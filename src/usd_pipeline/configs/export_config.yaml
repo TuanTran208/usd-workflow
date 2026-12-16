@@ -3,7 +3,7 @@
 # These are the options understood by `file -typ "USD Export"` (NOT the keyword
 # arguments of cmds.mayaUSDExport, which differ). Flags resolve weakest to
 # strongest:
-#   defaults -> asset_types[<type>].overrides -> pipeline_steps[<step>].overrides
+#   defaults -> pipeline_steps[<step>].overrides -> asset_types[<type>].overrides
 #
 # Only list what differs from the schema defaults in config.py. Unknown section
 # or flag names are rejected when this file loads, so typos surface immediately.
@@ -18,13 +18,9 @@ defaults:
     excludeExportTypes: []
     defaultUSDFormat: usda
     # Assets export flat; the shot layers place them by reference.
-    rootPrim: "Characters/Test"
+    rootPrim: ""
     rootPrimType: xform
     defaultPrim: ""
-    # Drops the `ns:` prefix from prim names. Safe one-asset-per-file; in a
-    # batch export it can merge two assets that share a root node name, so
-    # export_assets() refuses rather than write a silently-merged file.
-    stripNamespaces: 1
     worldspace: 0
   geometry:
     exportUVs: 1
@@ -54,26 +50,53 @@ defaults:
     exportVisibility: 1
     exportInstances: 1
     mergeTransformAndShape: 1
-    includeEmptyTransforms: 1
+    includeEmptyTransforms: 0
+    # Drops the `ns:` prefix from prim names. Safe one-asset-per-file; in a
+    # batch export it can merge two assets that share a root node name, so
+    # export_assets() refuses rather than write a silently-merged file.
+    stripNamespaces: 1
 
 # Matching is case-insensitive. The reference path is checked first across all
 # types, then parent group names. First match wins, in the order listed here.
 asset_types:
   Character:
     match:
-      path_contains: ["/characters/", "/chars/"]
+      path_contains: ["/characters/", "/character/", "/chars/"]
       group_contains: [CHR]
+    # Only the joints the rigger tagged, plus the geo. The rig controls and the
+    # helper joints that merely drive them have no place in the USD file.
+    selection:
+      object_sets: [EXPORT_ANIMATION_SET]
+      include_groups: [geo_grp]
+      exclude_groups: [rig_grp]
+      types: [mesh]
+    bake:
+      types: [joint]
+      attributes: [translate, rotate, scale]
+      sample_by: 1.0
     overrides:
+      # general:
+      #   # A parent path only: export_asset appends the namespace as the leaf,
+      #   # so each asset lands on Characters/<namespace>.
+      #   rootPrim: Characters
       geometry:
         exportSkels: auto
         exportSkin: auto
         exportBlendShapes: 0
+      animation:
+        # Sample every frame. The layout export and the animation cache are
+        # the two clips of one USD Value Clips set, so they must cover the
+        # same attributes; a static-single-sample layout export would drop
+        # attributes the cache still animates.
+        staticSingleSample: 0
 
   Environment:
     match:
-      path_contains: ["/environments/", "/env/"]
+      path_contains: ["/environments/","/Environment/", "/env/"]
       group_contains: [ENV]
     overrides:
+      animation:
+        animation: 0
       advanced:
         exportInstances: 1
 
@@ -81,16 +104,32 @@ asset_types:
     match:
       path_contains: ["/props/"]
       group_contains: [PRP]
+    overrides:
+      animation:
+        # Same clip-coverage reason as Character: layout export and cache
+        # must sample the same attributes.
+        staticSingleSample: 0
+  Camera:
+    match:
+      path_contains: ["/Misc/","/Camera_"]   # Camera_Shot0190_001 etc.; not every path with "Camera" in it
+      group_contains: [CAM]
+    selection:
+      exclude_groups: ["ExportCam_GRP"]
     overrides: {}
 
 pipeline_steps:
   layout:
     overrides:
       animation:
-        animation: 0
+        # LO's blocking and camera motion must reach USD. Camera and
+        # Environment inherit staticSingleSample: 1 from here.
+        animation: 1
         staticSingleSample: 1
 
   animation:
+    # Camera and Environment are owned by the layout layer, so the animation
+    # step never exports (and so never overrides) them.
+    asset_types: [Character, Prop]
     overrides:
       animation:
         animation: 1
