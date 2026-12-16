@@ -126,9 +126,13 @@ def resolve_nodes(namespace: Optional[str], rules: SelectionRules) -> List[str]:
             "with object_sets or include_groups, or pass selection= to the "
             "export call."
         )
-    if rules.types:
-        node_with_types=cmds.ls(f"{prefix}*", long=True, type=rules.types)
-        nodes.extend(node_with_types)
 
+    # `exclude_groups` filters what the seeds captured — rig controls,
+    # helper joints — but the caller who asks for all meshes via `types`
+    # means it, so those survive the exclusion step.
     nodes = _without_excluded(_dedup(nodes), prefix, rules.exclude_groups)
+    if rules.types:
+        type_nodes = _dedup(cmds.ls(f"{prefix}*", long=True, type=rules.types) or [])
+        nodes.extend(type_nodes)
+
     return nodes

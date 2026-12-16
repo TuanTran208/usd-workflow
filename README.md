@@ -26,7 +26,7 @@ sys.path.append(r"E:\MyProject\usd-workflow\.venv\Lib\site-packages")
 from src.usd_pipeline import export_maya_to_usd
 
 # Everything referenced in the scene -> one .usd each, under D:\temp
-export_maya_to_usd.export_assets(r"D:\temp", pipeline_step="animation")
+export_maya_to_usd.export_assets(r"D:\temp", pipeline_step="layout")
 ```
 
 Two characters, an environment and a prop in the scene produce four files:
@@ -39,7 +39,9 @@ D:\temp\crate_01.usd
 ```
 
 Each one carries the flags its own asset type resolves — the characters get
-`exportSkels=auto` and a baked skeleton, the prop does not.
+`exportSkels=auto` and a baked skeleton, the environment exports static, and the
+prop gets neither skeleton flags nor baking. Passing `pipeline_step="animation"`
+exports only `Character` and `Prop` assets (`Environment` and `Camera` are skipped).
 
 A whole sequence, from Layout's master scene to a file Layout can scrub and
 Anim can open per shot, is three calls on the Layout side and two on the Anim
@@ -87,12 +89,15 @@ for module in (config, node_selection, baking, export_maya_to_usd, shot_table,
 | `export_combined(namespaces, target_path, ...)` | Many assets merged into a single file. A set-dressing bundle, a turntable. |
 | `scene_reference_namespaces()` | Just the list of loaded reference namespaces, no export. |
 | `scaffold_shot(shot_dir, shot_name, ...)` | Build the shot's layers and write one layout version. Runs outside Maya. |
+| `layout_versions(shot_dir, shot_name)` | Layout version names (`v001`, `v002`, ...) already on disk, oldest first. |
 | `set_layout_version(shot_dir, shot_name, v)` | Switch an existing shot to another layout version from code. |
 | `add_animation(shot_dir, shot_name, ...)` | Add animation caches to a shot as `Anim_v###` variants. Runs outside Maya. |
 | `animation_versions(shot_dir, shot_name)` | The `Anim_v###` variants each asset has. |
 | `set_representation(shot_dir, shot_name, asset, variant)` | Pick an asset's arc: `Layout` or one of its `Anim_v###`. |
+| `sequence_for_shot(shot_dir, shot_name)` | Return `(seq_dir, seq_name)` if the shot belongs to a sequence, else `None`. |
 | `maya_shot_table.write_shot_table(path, sequence, camera_prims=None)` | Write the sequence's shot table from the Maya master scene's shot nodes. Returns the table. |
 | `scaffold_sequence(seq_dir, seq_name, shot_table, layout_manifest)` | Build or extend a sequence from LO's layout export and the shot table. Runs outside Maya. |
+| `shot_dir_for(seq_dir, shot_name)` | Return `<seq_dir>/shots/<shot_name>` for a shot inside a sequence. |
 | `rebuild_sequence_animation(seq_dir, seq_name)` | Regenerate the sequence's animation aggregator from the shots' caches. Called for you, runnable alone. |
 
 ---
@@ -111,6 +116,8 @@ export_assets(
     prefix="",                # "ep01_" -> ep01_Baron.usd
     extension=".usd",
     restore_scene=True,
+    write_manifest=True,      # writes <prefix>export_manifest.yaml beside exports
+    frame_range=None,         # (start, end) override; None -> Maya playback range
 )  # -> list of paths actually written
 ```
 
@@ -215,17 +222,20 @@ selection:
   contents and an already-flat set is unaffected.
 - **Naming no seed** falls back to the whole namespace — that is why a Prop
   still exports as a whole.
-- **Naming a seed that does not resolve** returns nothing and the export is
-  skipped with a warning. Falling back to the namespace there would quietly
-  export the whole rig, which is the exact thing the rules exist to prevent.
+- **Naming a seed that does not resolve** does not fall back to the whole
+  namespace (which would quietly export the whole rig). If `types` also matches
+  nothing, the selection is empty and the export is skipped with a warning.
 - **Exclusion** is an ancestry test on unambiguous full paths, so
-  `exclude_groups: [rig_grp]` removes the group and its entire subtree.
+  `exclude_groups: [rig_grp]` removes the group and its entire subtree from the
+  seed/fallback selection.
 - **A rule name is looked up inside the namespace first**, then at the scene
   root with a warning — some rigs keep the tag set outside the namespace.
 - **`types` is additive, and namespace-wide.** It adds every matching node in
-  the namespace regardless of the seeds, then exclusion still applies. With no
-  namespace the query has no prefix to narrow it, so it reaches the whole
-  scene — pair `types` with `exclude_groups` there, or leave it empty.
+  the namespace regardless of the seeds. Unlike nodes reached through seeds,
+  types nodes are **not** filtered by `exclude_groups` — asking for all meshes
+  means you get them, wherever they sit in the DAG. With no namespace the query
+  has no prefix to narrow it, so it reaches the whole scene — leave `types`
+  empty for unnamespaced exports.
 
 Override the config's rules for one call by passing group names:
 
@@ -261,7 +271,8 @@ sampling lossy on fast motion).
 - **There is no `enabled` flag on purpose.** Baking triggers off the resolved
   `animation` flag, so a second switch could only ever contradict it. Static
   steps never bake.
-- **The frame range is scene state**, not config: `playbackOptions -min/-max`.
+- **The frame range is scene state**, not config: `playbackOptions -min/-max`,
+  unless the caller passes an explicit `frame_range=(start, end)`.
 - **The scene is restored.** Baking is a destructive edit to the animator's
   rig, so the whole bake-and-export runs inside one undo chunk that is undone
   once the file is written. `restore_scene=True` is the default and it also
@@ -497,8 +508,9 @@ scaffold_shot(r"D:\shots\shot_010", "shot_010", assets=[
 decides the scope an asset lands in — is carried by neither the filename nor
 the USD file. It also carries the frame range and fps. Pass the file or its
 directory; a directory finds a prefixed manifest too, so you never repeat the
-prefix you already gave the export. Two manifests in one directory raise rather
-than pick one.
+prefix you already gave the export. If the directory holds several manifests,
+the newest is used and the others are ignored — point at the file itself when
+you need one of them in particular.
 
 ```yaml
 version: 1
@@ -517,7 +529,8 @@ uses, and short enough to type for assets that never came through
 `export_assets`. Turn the automatic one off with `write_manifest=False`.
 
 Asset types map to scopes via `CATEGORY_FOR_ASSET_TYPE`
-(`Character → Characters`, `Prop → Props`, `Environment → Environments`); an
+(`Character → Characters`, `Prop → Props`, `Environment → Environments`,
+`Camera → Camera`); an
 unlisted type is pluralised, so a new asset type in the export YAML reaches the
 shot with no code change. Every shot also gets `Camera` and `Lighting` scopes
 whether or not anything fills them.
@@ -574,6 +587,9 @@ frame 1051 at shot020's frame 0; it rides through the selector's variant payload
 into the layout content and the asset payloads, so nothing inside needs to know
 about it. Re-scaffolding rewrites the time range and the offset in place and
 leaves any sublayer an artist inserted by hand.
+
+For a visual diagram of the files, composition arcs, and composed layer stacks,
+open `docs/sequence-layer-map.html` in a browser.
 
 ### The shot table
 
@@ -642,15 +658,17 @@ time differs from its sequencer time (`startFrame`/`endFrame` against the
 sequence frames, or `scale` not 1), because every offset downstream assumes the
 two are the same, and when a shot's camera is not a referenced asset (the table
 needs its namespace). The camera prim is derived from the camera transform's DAG
-path, namespace stripped and the rig's top node dropped; pass
-`camera_prims={"shot010": "CameraRig/ExportCam"}` for a rig where that guess is
-wrong.
+path, namespace stripped and the rig's top node dropped; the camera shape under
+the transform is appended so the result names a `UsdGeomCamera`, not its parent
+Xform. Pass `camera_prims={"shot010": "CameraRig/ExportCam"}` for a rig where
+this guess is wrong — a nested rig where the camera sits inside a scope the
+function drops, for example.
 
 `frame_range` is explicit because the publish script cannot be relied on to have
 set the playback range. The layout export bakes every character's joints over the
 whole sequence (baking follows the resolved `animation` flag), inside the usual
-undo chunk: slower than a static export, and it raises if Maya's undo queue is
-off.
+undo chunk: slower than a static export, and it raises when `restore_scene=True`
+(the default) if Maya's undo queue is off.
 
 `scaffold_sequence(seq_dir, seq_name, shot_table, layout_manifest, version=None)`
 takes a table path or a `ShotTable`, and the layout export's manifest file or its
@@ -660,6 +678,10 @@ in the table leaves the sequence as it was. Then it writes one layout version
 every shot's layers, and last rebuilds the aggregator. Run it again for the next
 version, as with `scaffold_shot`. If the layout export and the table disagree on
 fps, the table wins with a warning.
+
+The sequence layers' `upAxis` and `metersPerUnit` are read from the first layout
+export file rather than hardcoded to Z. A Maya scene that exports Y-up produces
+a Y-up sequence and per-shot layers that agree with the content.
 
 ### The Anim side
 
@@ -765,6 +787,7 @@ aggregator and clip manifests are replaced, so the previous ones stay in place.
 |---|---|
 | Cache length differs from the shot's | warn `"<shot>: <asset> cache is N frames, shot is M frames"`. The clip still attaches from `seq_start`, so a shorter cache holds its last frame and a longer one is cut at the shot's end. |
 | Cache does not start at frame 0 | warn, naming the shot, the asset and the start frame. |
+| Cache fps differs from the sequence's | warn `"<shot>: <asset> cache is X fps, sequence is Y fps"`. |
 | Shot animation layer has an asset the selected layout no longer has | warn and skip it in the aggregator. |
 | Shot animation layer selects an `Anim_v###` with no payload | warn and use the layout for that shot. |
 | Shot is in the table but has no `shots/<shot>/` | scaffolded: `scaffold_sequence` writes every table shot's layers. |
@@ -776,6 +799,7 @@ aggregator and clip manifests are replaced, so the previous ones stay in place.
 | Cache file is missing | error. |
 | Shot `camera` is not in the layout export | error. |
 | `camera_prim` is not a `UsdGeomCamera` in the camera export | error, naming the shot and the path. |
+| A shot name appears more than once in the table | error when the table is read. |
 | Two shots overlap | error when the table is read. |
 
 The warnings are `SequenceWarning`, a `UserWarning` subclass in `shot_table.py`,
@@ -922,7 +946,7 @@ defaults:
 asset_types:
   Character:
     match:
-      path_contains: ["/characters/", "/chars/"]   # case-insensitive
+      path_contains: ["/characters/", "/character/", "/chars/"]   # case-insensitive
       group_contains: [CHR]
     selection: { ... }   # see Feature 4 — not translator flags
     bake:      { ... }   # see Feature 5 — not translator flags
@@ -996,13 +1020,17 @@ use `uv run python -m pytest`.
   `test_export_selection_bake.py` (15), `test_baking.py` (5), `test_config*`
   (4), `test_node_selection.py` (1), and
   `test_scaffold_shot.py::test_read_manifest_refuses_a_directory_holding_several_manifests`.
-  They are the stale-fake and old-signature cases above, not regressions from
-  the shot or sequence work. Two of the `test_export_selection_bake.py` cases
-  (`test_prop_export_still_takes_the_whole_namespace`,
+  The first 43 are the stale-fake and old-signature cases above, not regressions
+  from the shot or sequence work. Two of the `test_export_selection_bake.py`
+  cases (`test_prop_export_still_takes_the_whole_namespace`,
   `test_static_steps_do_not_bake`) started failing when the `layout` step began
   exporting animation: both call `export_asset(pipeline_step="layout")`, which
   now reaches the bake path the fake cannot run. The second should be retargeted
-  to the `lighting` step, which is still static.
+  to the `lighting` step, which is still static. The remaining two reflect
+  deliberate behaviour changes whose tests were not updated: `types` is additive
+  rather than a post-filter (`test_node_selection.py`), and `_manifest_path`
+  picks the newest manifest when a directory holds several (`test_scaffold_shot.py`,
+  which also leaves an unreachable error path / `IndexError` on an empty directory).
 - The exporter and `maya_shot_table.py` are verified in a Maya session, not by
   pytest. The sequence modules (`shot_table`, `sequence_clips`,
   `scaffold_sequence`, `scaffold_shot`) compose real stages in

@@ -35,15 +35,23 @@ def camera_prim_for(camera_transform: str) -> str:
         "|Misc_CameraPilot_Rig_MASTER:ExportCam"  -> "ExportCam"
         "|ns:Rig|ns:CameraRig|ns:ExportCam"       -> "CameraRig/ExportCam"
 
-    If only one token is present it is the top node itself, so it is returned
-    as is. This is an assumption about how the exporter roots an asset; confirm
-    it against a real export in usdview, and pass `camera_prims` to
-    `write_shot_table` for any camera it gets wrong.
+    The camera *shape* under the transform is appended, so the result names a
+    UsdGeomCamera rather than its parent Xform. If the transform itself is the
+    shape (no separate child), the shape detection is a no-op.
+
+    This is a guess: it assumes the exporter's root prim corresponds to the
+    first path token. A rig whose export wraps the camera inside an extra scope
+    (e.g. ``CAM``) needs ``camera_prims`` passed to ``write_shot_table``.
     """
     tokens = [token.rsplit(":", 1)[-1] for token in camera_transform.split("|") if token]
     if len(tokens) <= 1:
         return "/".join(tokens)
-    return "/".join(tokens[1:])
+    result = "/".join(tokens[1:])
+    shape = cmds.listRelatives(camera_transform, shapes=True, type="camera")
+    if shape:
+        shape_token = shape[0].split("|")[-1].rsplit(":", 1)[-1]
+        return result + "/" + shape_token
+    return result
 
 
 def _camera_transform(node: str) -> str:

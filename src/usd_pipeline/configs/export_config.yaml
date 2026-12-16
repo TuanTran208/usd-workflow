@@ -61,7 +61,7 @@ defaults:
 asset_types:
   Character:
     match:
-      path_contains: ["/characters/", "/chars/"]
+      path_contains: ["/characters/", "/character/", "/chars/"]
       group_contains: [CHR]
     # Only the joints the rigger tagged, plus the geo. The rig controls and the
     # helper joints that merely drive them have no place in the USD file.
@@ -111,7 +111,7 @@ asset_types:
         staticSingleSample: 0
   Camera:
     match:
-      path_contains: ["/Misc/","/Camera/"]
+      path_contains: ["/Misc/","/Camera_"]   # Camera_Shot0190_001 etc.; not every path with "Camera" in it
       group_contains: [CAM]
     selection:
       exclude_groups: ["ExportCam_GRP"]

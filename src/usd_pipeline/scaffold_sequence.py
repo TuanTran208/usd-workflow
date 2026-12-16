@@ -283,6 +283,8 @@ def write_shot_root(
     sequence_layout: str,
     shot: ShotEntry,
     fps: float,
+    up_axis: str = "Z",
+    meters_per_unit: float = 0.01,
 ) -> None:
     """A shot root on its own timeline that borrows the sequence layout.
 
@@ -299,7 +301,8 @@ def write_shot_root(
     stage = Usd.Stage.Open(layer)
     # Up axis and scale as well as time, as `_write_root` does: stage
     # metadata is read from the root layer alone, not from the sublayers.
-    _apply(stage, ShotSettings(start=0, end=shot.local_end, fps=fps))
+    _apply(stage, ShotSettings(start=0, end=shot.local_end, fps=fps,
+                               up_axis=up_axis, meters_per_unit=meters_per_unit))
     _shot_prim(stage)
     layer.defaultPrim = ROOT_PATH.lstrip("/")
 
@@ -338,7 +341,8 @@ def _warn_unknown_shots(shots_dir: str, table: ShotTable) -> None:
             warn(f"{name} is on disk but not in the shot table")
 
 
-def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) -> None:
+def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str,
+                 up_axis: str = "Z", meters_per_unit: float = 0.01) -> None:
     """Every table shot's directory.
 
     Folders the table no longer lists are reported by the aggregator rebuild,
@@ -348,7 +352,8 @@ def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) ->
     names = camera_names(content)
     for shot in table.shots:
         shot_paths = _paths(shot_dir_for(seq_dir, shot.name), shot.name)
-        local = ShotSettings(start=0, end=shot.local_end, fps=table.fps)
+        local = ShotSettings(start=0, end=shot.local_end, fps=table.fps,
+                             up_axis=up_axis, meters_per_unit=meters_per_unit)
         for key in ("animation", "lighting"):
             _write_contribution_layer(shot_paths[key], local)
         write_shot_camera_layer(shot_paths["layout"], names,
@@ -356,7 +361,8 @@ def _write_shots(seq_dir: str, seq_name: str, table: ShotTable, content: str) ->
         # Index 0 is strongest; the sequence layout goes last, weakest.
         write_shot_root(shot_paths["root"],
                         [shot_paths["lighting"], shot_paths["animation"], shot_paths["layout"]],
-                        paths["layout"], shot, table.fps)
+                        paths["layout"], shot, table.fps, up_axis=up_axis,
+                        meters_per_unit=meters_per_unit)
 
 
 # --- the aggregator -------------------------------------------------------
@@ -639,7 +645,26 @@ def scaffold_sequence(
     if manifest_settings.fps != table.fps:
         warn(f"layout export is {manifest_settings.fps:g} fps but the shot table "
              f"says {table.fps:g} fps; using the table")
-    settings = ShotSettings(start=table.start, end=table.end, fps=table.fps)
+
+    # The layout exports carry the scene's up-axis and units; the scaffold must
+    # match them, or the composed stage rotates the assets against itself.
+    export_up = None
+    export_mu = None
+    for asset in assets:
+        layer = _open_unowned(asset.path, metadata_only=True)
+        if layer is not None:
+            export_up = layer.pseudoRoot.GetInfo("upAxis") if layer.pseudoRoot.HasInfo("upAxis") else export_up
+            if layer.pseudoRoot.HasInfo("metersPerUnit"):
+                export_mu = layer.pseudoRoot.GetInfo("metersPerUnit")
+            if export_up and export_mu is not None:
+                break
+    up_axis = export_up or "Z"
+    meters_per_unit = export_mu if export_mu is not None else 0.01
+    if up_axis != "Z":
+        print(f"Detected upAxis={up_axis} from the layout exports; using that "
+              f"instead of Z for the sequence layers.")
+    settings = ShotSettings(start=table.start, end=table.end, fps=table.fps,
+                            up_axis=up_axis, meters_per_unit=meters_per_unit)
 
     for shot in table.shots:
         _source_camera(shot, assets)
@@ -659,7 +684,8 @@ def scaffold_sequence(
     _write_root(paths["root"],
                 [paths["lighting"], paths["animation"], paths["layout"]],
                 settings)
-    _write_shots(seq_dir, seq_name, table, content)
+    _write_shots(seq_dir, seq_name, table, content, up_axis=up_axis,
+                 meters_per_unit=meters_per_unit)
     write_shot_table(paths["table"], table)
     rebuild_sequence_animation(seq_dir, seq_name)
 
